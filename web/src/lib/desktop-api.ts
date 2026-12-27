@@ -38,6 +38,8 @@ export interface PolicyConfig {
     min_trade_paise: number;
     harmful_loss_harvest_guard: boolean;
     scheduled_harvest_months: number[];
+    liquid_hard_cap_bps?: number;
+    taxable_trim_fraction_bps?: number;
   };
 }
 
@@ -59,12 +61,72 @@ export interface BucketPlanRow {
   suggested_sell_paise: number;
 }
 
+export interface TrimRouteAllocation {
+  target_bucket_id: string;
+  target_bucket_name: string;
+  amount_paise: number;
+  reason: string;
+}
+
 export interface RebalancePlan {
   active_corpus_paise: number;
   inflow_paise: number;
   unallocated_cash_paise: number;
   verdict: string;
   rows: BucketPlanRow[];
+  trim_routes?: TrimRouteAllocation[];
+}
+
+export type WaterfallTier =
+  | 'LEGACY_PHASE_OUT'
+  | 'LOSS_HARVEST'
+  | 'LTCG_WITHIN_EXEMPTION'
+  | 'LTCG_BEYOND_EXEMPTION'
+  | 'STCG_URGENT';
+
+export interface WaterfallStep {
+  tier: WaterfallTier;
+  folio_no: string;
+  isin: string;
+  acquired_date: string;
+  units_sold_micros: number;
+  proceeds_paise: number;
+  realized_gain_paise: number;
+  is_ltcg: boolean;
+  exemption_applied_paise: number;
+  taxable_amount_paise: number;
+  tax_drag_paise: number;
+}
+
+export interface WaterfallResult {
+  target_amount_paise: number;
+  satisfied_amount_paise: number;
+  deferred_amount_paise: number;
+  deferral_reason: string | null;
+  total_tax_drag_paise: number;
+  ltcg_exemption_consumed_paise: number;
+  steps: WaterfallStep[];
+}
+
+export async function buildTrimWaterfall(
+  as_of_date: string,
+  target_trim_paise: number,
+  urgent = false,
+  allow_taxable = true
+): Promise<WaterfallResult> {
+  const tauri = getTauri();
+  if (tauri) {
+    return tauri.invoke<WaterfallResult>('build_trim_waterfall', {
+      as_of_date,
+      target_trim_paise,
+      urgent,
+      allow_taxable
+    });
+  }
+  return httpJson<WaterfallResult>('/api/v1/rebalance/waterfall', {
+    method: 'POST',
+    body: JSON.stringify({ as_of_date, target_trim_paise, urgent, allow_taxable })
+  });
 }
 
 export interface CsvImportPreview {
@@ -125,6 +187,14 @@ export function setAuthToken(token: string): void {
   }
 }
 
+export class AuthError extends Error {
+  status = 401;
+  constructor(message = 'API auth token required') {
+    super(message);
+    this.name = 'AuthError';
+  }
+}
+
 async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getAuthToken();
   const headers: Record<string, string> = {
@@ -138,6 +208,9 @@ async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers
   });
+  if (res.status === 401) {
+    throw new AuthError();
+  }
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
@@ -211,6 +284,12 @@ export async function undoImportBatch(
   });
 }
 
+export async function clearAllTransactions(): Promise<number> {
+  const tauri = getTauri();
+  if (tauri) return tauri.invoke<number>('clear_all_transactions');
+  return httpJson<number>('/api/v1/transactions', { method: 'DELETE' });
+}
+
 export async function getNavCacheStatus(): Promise<NavCacheStatus> {
   const tauri = getTauri();
   if (tauri) return tauri.invoke<NavCacheStatus>('get_nav_cache_status');
@@ -221,6 +300,29 @@ export async function syncAmfiNavs(): Promise<NavCacheStatus> {
   const tauri = getTauri();
   if (tauri) return tauri.invoke<NavCacheStatus>('sync_amfi_navs');
   return httpJson<NavCacheStatus>('/api/v1/nav/sync', { method: 'POST' });
+}
+
+export async function ingestAmfiNavTxt(nav_txt: string): Promise<NavCacheStatus> {
+  const tauri = getTauri();
+  if (tauri) return tauri.invoke<NavCacheStatus>('ingest_amfi_nav_txt', { nav_txt });
+  return httpJson<NavCacheStatus>('/api/v1/nav/ingest', {
+    method: 'POST',
+    body: JSON.stringify({ nav_txt })
+  });
+}
+
+export async function commitParsedTransactions(
+  rows: CsvImportPreview['new_rows'],
+  source = 'cas_pdf'
+): Promise<CsvCommitResult> {
+  const tauri = getTauri();
+  if (tauri) {
+    return tauri.invoke<CsvCommitResult>('commit_parsed_transactions', { rows, source });
+  }
+  return httpJson<CsvCommitResult>('/api/v1/imports/cas/commit', {
+    method: 'POST',
+    body: JSON.stringify({ rows, source })
+  });
 }
 
 export interface OpenTaxLot {
@@ -247,6 +349,9 @@ export interface FifoTaxSummary {
   exemption_limit_paise: number;
   exemption_used_paise: number;
   exemption_remaining_paise: number;
+  total_invested_paise?: number;
+  total_current_value_paise?: number;
+  xirr_bps?: number | null;
 }
 
 export interface CasSchemeSummary {
@@ -267,15 +372,30 @@ export interface ParsedCasText {
   warnings: string[];
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
 export async function parseCasPdf(
   pdf_bytes: number[],
   password: string
 ): Promise<ParsedCasText> {
   const tauri = getTauri();
-  if (!tauri) {
-    throw new Error('CAS PDF parsing is only available in the Tauri desktop app.');
+  if (tauri) {
+    return tauri.invoke<ParsedCasText>('parse_cas_pdf', { pdf_bytes, password });
   }
-  return tauri.invoke<ParsedCasText>('parse_cas_pdf', { pdf_bytes, password });
+  return httpJson<ParsedCasText>('/api/v1/imports/cas/parse', {
+    method: 'POST',
+    body: JSON.stringify({
+      pdf_base64: bytesToBase64(new Uint8Array(pdf_bytes)),
+      password
+    })
+  });
 }
 
 export async function getFifoTaxSummary(as_of_date: string): Promise<FifoTaxSummary> {

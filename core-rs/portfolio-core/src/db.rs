@@ -238,6 +238,16 @@ impl Db {
         })
     }
 
+    /// Deletes all transactions and import batches while preserving user buckets, policy, and NAV cache.
+    pub fn clear_all_transactions(&self) -> rusqlite::Result<usize> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let deleted = tx.execute("DELETE FROM transactions", [])?;
+        tx.execute("DELETE FROM import_batches", [])?;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
     /// Removes all transactions belonging to an import batch (1-click Undo Import).
     pub fn undo_import_batch(&self, batch_id: &str) -> rusqlite::Result<UndoImportResult> {
         let conn = self.lock_conn()?;

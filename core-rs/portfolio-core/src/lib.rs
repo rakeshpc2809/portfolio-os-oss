@@ -97,6 +97,24 @@ impl PortfolioCore {
         rebalance::plan_fresh_inflow(&policy, valuations, inflow_paise)
     }
 
+    pub fn build_trim_waterfall(
+        &self,
+        as_of_date: &str,
+        target_trim_paise: i64,
+        urgent: bool,
+        allow_taxable: bool,
+    ) -> Result<rebalance::WaterfallResult, String> {
+        let policy = self.get_policy()?;
+        let summary = self.get_fifo_tax_summary(as_of_date)?;
+        Ok(rebalance::build_trim_waterfall(
+            &policy,
+            &summary,
+            target_trim_paise,
+            urgent,
+            allow_taxable,
+        ))
+    }
+
     pub fn preview_csv_import(&self, csv_text: &str) -> Result<CsvImportPreview, String> {
         let existing = self.db.existing_tx_counts().map_err(|e| e.to_string())?;
         let policy = self.get_policy()?;
@@ -132,8 +150,57 @@ impl PortfolioCore {
             .map_err(|e| e.to_string())
     }
 
+    pub fn clear_all_transactions(&self) -> Result<usize, String> {
+        self.db.clear_all_transactions().map_err(|e| e.to_string())
+    }
+
+    pub fn commit_parsed_transactions(
+        &self,
+        rows: &[csv_import::ParsedTx],
+        source: &str,
+    ) -> Result<CsvCommitResult, String> {
+        let existing = self.db.existing_tx_counts().map_err(|e| e.to_string())?;
+        let mut seen: std::collections::HashMap<csv_import::ParsedTx, usize> =
+            std::collections::HashMap::new();
+        let mut new_rows = Vec::new();
+        let mut skipped_duplicates = 0usize;
+
+        for tx in rows {
+            let occ = seen.entry(tx.clone()).or_insert(0);
+            *occ += 1;
+            let have = existing.get(tx).copied().unwrap_or(0);
+            if *occ <= have {
+                skipped_duplicates += 1;
+            } else {
+                new_rows.push(tx.clone());
+            }
+        }
+
+        if new_rows.is_empty() {
+            return Ok(CsvCommitResult {
+                batch_id: String::new(),
+                inserted_count: 0,
+                skipped_duplicates,
+            });
+        }
+        let ts_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let batch_id = format!("batch_{ts_ms}");
+        self.db
+            .commit_tx_batch(&batch_id, source, &new_rows, skipped_duplicates)
+            .map_err(|e| e.to_string())
+    }
+
     pub fn ingest_amfi_nav_txt(&self, body: &str) -> Result<NavCacheStatus, String> {
         let entries = nav::parse_amfi_nav_txt(body);
+        if entries.is_empty() {
+            return Err(
+                "No valid AMFI NAV entries found in feed (expected semicolon-delimited NAVAll.txt format)."
+                    .to_string(),
+            );
+        }
         self.db
             .upsert_nav_entries(&entries)
             .map_err(|e| e.to_string())?;
@@ -466,6 +533,38 @@ INFA,05-01-2026,BUY,1,100\nINFA,2026-02-30,BUY,1,100\n").unwrap();
             current_value_paise: i64::MAX,
         };
         assert!(core("").plan_fresh_inflow(&[v], 1).is_err());
+    }
+
+    #[test]
+    fn xirr_computes_real_annualized_return_and_totals() {
+        let core = PortfolioCore::open_in_memory().unwrap();
+        let csv = "\
+folio,isin,date,type,units,amount
+1,INF879O01027,2025-12-27,BUY,100.000000,10000.00
+";
+        core.commit_csv_import(csv, "test").unwrap();
+        core.ingest_amfi_nav_txt(
+            "1;INF879O01027;-;Test Fund;Direct Plan;Growth;110.0000;27-Dec-2026\n",
+        )
+        .unwrap();
+        let s = core.get_fifo_tax_summary("2026-12-27").unwrap();
+        assert_eq!(s.total_invested_paise, 1_000_000);
+        assert_eq!(s.total_current_value_paise, 1_100_000);
+        // 10,000 -> 11,000 in exactly 365 days = 10.00% (1000 bps).
+        assert_eq!(s.xirr_bps, Some(1_000));
+    }
+
+    #[test]
+    fn amfi_nav_parser_supports_eight_column_portal_format() {
+        let sample = "\
+Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date
+135762;INF846K01WO1;-;Axis Children's Fund;Direct Plan;Growth Option;31.4089;24-Dec-2026
+135765;INF846K01WP8;-;Axis Children's Fund;Direct Plan;IDCW Option;28.9332;24-Dec-2026
+";
+        let core = PortfolioCore::open_in_memory().unwrap();
+        let status = core.ingest_amfi_nav_txt(sample).unwrap();
+        assert_eq!(status.cached_count, 2);
+        assert_eq!(status.latest_nav_date.as_deref(), Some("2026-12-24"));
     }
 
     #[test]

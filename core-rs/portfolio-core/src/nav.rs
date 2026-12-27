@@ -91,7 +91,10 @@ fn to_iso_date(raw: &str) -> Option<String> {
 }
 
 /// Parses AMFI India's `NAVAll.txt` semicolon-delimited feed.
-/// Format: `Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date`
+/// Supports both legacy 6-column format:
+///   `Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date`
+/// and the 8-column format (with `Plan;Option` inserted before `Net Asset Value`):
+///   `Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date`
 pub fn parse_amfi_nav_txt(body: &str) -> Vec<NavEntry> {
     let mut out = Vec::new();
     for line in body.lines() {
@@ -105,8 +108,9 @@ pub fn parse_amfi_nav_txt(body: &str) -> Vec<NavEntry> {
         }
         let isin_primary = cols[1].trim();
         let isin_reinv = cols[2].trim();
-        let nav_str = cols[4].trim();
-        let date_str = cols[5].trim();
+        // NAV and Date are always the last two columns in both 6-col and 8-col AMFI feeds.
+        let nav_str = cols[cols.len() - 2].trim();
+        let date_str = cols[cols.len() - 1].trim();
 
         let Some(nav_micros) = parse_scaled_decimal(nav_str, 6) else {
             continue;
@@ -137,33 +141,47 @@ pub fn parse_amfi_nav_txt(body: &str) -> Vec<NavEntry> {
 }
 
 /// Official public AMFI India daily NAV feed (zero API key required).
-pub const AMFI_NAV_URL: &str = "https://www.amfiindia.com/spages/NAVAll.txt";
+pub const AMFI_NAV_URL: &str = "https://portal.amfiindia.com/spages/NAVAll.txt";
+pub const AMFI_NAV_FALLBACK_URL: &str = "https://www.amfiindia.com/spages/NAVAll.txt";
 const MAX_NAV_BODY_BYTES: u64 = 15 * 1024 * 1024; // 15 MB hard cap
 
 /// Fetches AMFI's daily `NAVAll.txt` feed synchronously using pure-Rust TLS
-/// with explicit timeout, HTTPS-only redirects, and a bounded body size.
+/// with explicit timeout, HTTPS-only redirects, User-Agent header, and a bounded body size.
 pub fn fetch_amfi_nav_txt() -> Result<String, String> {
     use std::io::Read;
     use std::time::Duration;
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(20)))
         .max_redirects(5)
         .https_only(true)
         .build()
         .into();
 
-    let mut response = agent
-        .get(AMFI_NAV_URL)
-        .call()
-        .map_err(|e| format!("Failed to fetch AMFI NAV feed: {e}"))?;
-
-    let mut body = String::new();
-    response
-        .body_mut()
-        .as_reader()
-        .take(MAX_NAV_BODY_BYTES)
-        .read_to_string(&mut body)
-        .map_err(|e| format!("Failed to read AMFI NAV response: {e}"))?;
-    Ok(body)
+    let mut last_err = String::new();
+    for url in [AMFI_NAV_URL, AMFI_NAV_FALLBACK_URL] {
+        match agent
+            .get(url)
+            .header("User-Agent", "Mozilla/5.0 (compatible; PortfolioOS/0.1)")
+            .call()
+        {
+            Ok(mut response) => {
+                let mut body = String::new();
+                response
+                    .body_mut()
+                    .as_reader()
+                    .take(MAX_NAV_BODY_BYTES)
+                    .read_to_string(&mut body)
+                    .map_err(|e| format!("Failed to read AMFI NAV response: {e}"))?;
+                if !body.trim().is_empty() {
+                    return Ok(body);
+                }
+                last_err = format!("AMFI returned an empty body from {url}");
+            }
+            Err(e) => {
+                last_err = format!("Failed to fetch AMFI NAV feed from {url}: {e}");
+            }
+        }
+    }
+    Err(last_err)
 }

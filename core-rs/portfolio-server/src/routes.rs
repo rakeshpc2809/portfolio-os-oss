@@ -1,4 +1,4 @@
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
@@ -30,6 +30,20 @@ pub struct PlanInflowRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct TrimWaterfallRequest {
+    pub as_of_date: String,
+    pub target_trim_paise: i64,
+    #[serde(default)]
+    pub urgent: bool,
+    #[serde(default = "default_allow_taxable")]
+    pub allow_taxable: bool,
+}
+
+fn default_allow_taxable() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CsvImportRequest {
     pub csv_text: String,
     #[serde(default = "default_csv_source")]
@@ -38,6 +52,50 @@ pub struct CsvImportRequest {
 
 fn default_csv_source() -> String {
     "generic_csv".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CasParseRequest {
+    pub pdf_base64: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("Invalid base64 character in PDF payload.".to_string()),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CasCommitRequest {
+    pub rows: Vec<portfolio_core::csv_import::ParsedTx>,
+    #[serde(default = "default_cas_source")]
+    pub source: String,
+}
+
+fn default_cas_source() -> String {
+    "cas_pdf".to_string()
 }
 
 #[derive(Debug, Deserialize)]
@@ -116,9 +174,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/policy", get(get_policy).put(save_policy))
         .route("/api/v1/policy/presets", get(get_policy_presets))
         .route("/api/v1/rebalance/plan", post(plan_fresh_inflow))
+        .route("/api/v1/rebalance/waterfall", post(build_trim_waterfall))
         .route("/api/v1/imports/csv/preview", post(preview_csv_import))
         .route("/api/v1/imports/csv/commit", post(commit_csv_import))
+        .route(
+            "/api/v1/imports/cas/parse",
+            post(parse_cas_pdf).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
+        .route("/api/v1/imports/cas/commit", post(commit_parsed_transactions))
         .route("/api/v1/imports/{batch_id}", delete(undo_import_batch))
+        .route("/api/v1/transactions", delete(clear_all_transactions))
         .route("/api/v1/nav/status", get(get_nav_cache_status))
         .route("/api/v1/nav/ingest", post(ingest_amfi_nav_txt))
         .route("/api/v1/nav/sync", post(sync_amfi_navs))
@@ -188,6 +253,22 @@ async fn plan_fresh_inflow(
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
 }
 
+async fn build_trim_waterfall(
+    State(state): State<AppState>,
+    Json(req): Json<TrimWaterfallRequest>,
+) -> Result<Json<portfolio_core::rebalance::WaterfallResult>, (StatusCode, String)> {
+    state
+        .core
+        .build_trim_waterfall(
+            &req.as_of_date,
+            req.target_trim_paise,
+            req.urgent,
+            req.allow_taxable,
+        )
+        .map(Json)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
+}
+
 async fn preview_csv_import(
     State(state): State<AppState>,
     Json(req): Json<CsvImportRequest>,
@@ -210,6 +291,30 @@ async fn commit_csv_import(
         .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))
 }
 
+async fn parse_cas_pdf(
+    State(state): State<AppState>,
+    Json(req): Json<CasParseRequest>,
+) -> Result<Json<portfolio_core::cas_parser::ParsedCasText>, (StatusCode, String)> {
+    let bytes = decode_base64(&req.pdf_base64).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    let password = req.password;
+    tokio::task::spawn_blocking(move || state.core.parse_cas_pdf(&bytes, &password))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
+}
+
+async fn commit_parsed_transactions(
+    State(state): State<AppState>,
+    Json(req): Json<CasCommitRequest>,
+) -> Result<Json<CsvCommitResult>, (StatusCode, String)> {
+    state
+        .core
+        .commit_parsed_transactions(&req.rows, &req.source)
+        .map(Json)
+        .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))
+}
+
 async fn undo_import_batch(
     State(state): State<AppState>,
     Path(batch_id): Path<String>,
@@ -217,6 +322,16 @@ async fn undo_import_batch(
     state
         .core
         .undo_import_batch(&batch_id)
+        .map(Json)
+        .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))
+}
+
+async fn clear_all_transactions(
+    State(state): State<AppState>,
+) -> Result<Json<usize>, (StatusCode, String)> {
+    state
+        .core
+        .clear_all_transactions()
         .map(Json)
         .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))
 }

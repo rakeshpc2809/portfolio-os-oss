@@ -76,12 +76,20 @@ pub struct BucketConfig {
     pub schemes: Vec<SchemeRule>,
 }
 
+fn default_liquid_hard_cap_bps() -> u16 {
+    1_500 // 15.00% terminal ceiling for liquid/arbitrage sink
+}
+
+fn default_taxable_trim_fraction_bps() -> u16 {
+    5_000 // 100% trim while ₹0 tax; 50% of remaining excess once taxable
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RebalanceTriggers {
     pub mode: DriftMode,
     /// Relative tolerance band in bps (used when mode is RelativeBand or Both; e.g. 2500 = 25%).
     pub relative_band_bps: u16,
-    /// Minimum days between suggested full rebalances.
+    /// Minimum days between suggested full sell-side rebalances.
     pub cooldown_days: u16,
     /// Dust filter in integer paise (e.g. 100_000 = ₹1,000.00).
     pub min_trade_paise: i64,
@@ -89,6 +97,12 @@ pub struct RebalanceTriggers {
     pub harmful_loss_harvest_guard: bool,
     /// Tax-aware harvest months (1..=12), e.g. [3] for March.
     pub scheduled_harvest_months: Vec<u8>,
+    /// Hard ceiling for the liquid/arbitrage sink bucket (default 15.00% = 1500 bps).
+    #[serde(default = "default_liquid_hard_cap_bps")]
+    pub liquid_hard_cap_bps: u16,
+    /// Fraction of remaining excess to trim once taxable (default 50.00% = 5000 bps).
+    #[serde(default = "default_taxable_trim_fraction_bps")]
+    pub taxable_trim_fraction_bps: u16,
 }
 
 impl Default for RebalanceTriggers {
@@ -100,6 +114,8 @@ impl Default for RebalanceTriggers {
             min_trade_paise: 100_000, // ₹1,000.00
             harmful_loss_harvest_guard: true,
             scheduled_harvest_months: vec![3],
+            liquid_hard_cap_bps: default_liquid_hard_cap_bps(),
+            taxable_trim_fraction_bps: default_taxable_trim_fraction_bps(),
         }
     }
 }

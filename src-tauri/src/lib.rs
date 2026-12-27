@@ -60,6 +60,17 @@ fn plan_fresh_inflow(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn build_trim_waterfall(
+    core: State<'_, PortfolioCore>,
+    as_of_date: String,
+    target_trim_paise: i64,
+    urgent: bool,
+    allow_taxable: bool,
+) -> Result<portfolio_core::rebalance::WaterfallResult, String> {
+    core.build_trim_waterfall(&as_of_date, target_trim_paise, urgent, allow_taxable)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn preview_csv_import(
     core: State<'_, PortfolioCore>,
     csv_text: String,
@@ -82,6 +93,11 @@ fn undo_import_batch(
     batch_id: String,
 ) -> Result<UndoImportResult, String> {
     core.undo_import_batch(&batch_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn clear_all_transactions(core: State<'_, PortfolioCore>) -> Result<usize, String> {
+    core.clear_all_transactions()
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -119,6 +135,15 @@ fn parse_cas_pdf(
     core.parse_cas_pdf(&pdf_bytes, &password)
 }
 
+#[tauri::command(rename_all = "snake_case")]
+fn commit_parsed_transactions(
+    core: State<'_, PortfolioCore>,
+    rows: Vec<portfolio_core::csv_import::ParsedTx>,
+    source: String,
+) -> Result<CsvCommitResult, String> {
+    core.commit_parsed_transactions(&rows, &source)
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -141,14 +166,17 @@ pub fn run() {
             save_policy,
             get_policy_presets,
             plan_fresh_inflow,
+            build_trim_waterfall,
             preview_csv_import,
             commit_csv_import,
             undo_import_batch,
+            clear_all_transactions,
             get_nav_cache_status,
             ingest_amfi_nav_txt,
             sync_amfi_navs,
             get_fifo_tax_summary,
             parse_cas_pdf,
+            commit_parsed_transactions,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Portfolio OS desktop app");

@@ -59,6 +59,94 @@ pub struct FifoTaxSummary {
     pub exemption_limit_paise: i64,
     pub exemption_used_paise: i64,
     pub exemption_remaining_paise: i64,
+    #[serde(default)]
+    pub total_invested_paise: i64,
+    #[serde(default)]
+    pub total_current_value_paise: i64,
+    /// Annualized XIRR across all cashflows (buys, sells, dividends) + open-lot terminal value,
+    /// expressed in basis points (e.g. 162 = 1.62%). `None` if insufficient cashflows.
+    #[serde(default)]
+    pub xirr_bps: Option<i32>,
+}
+
+/// Computes annualized XIRR (as a decimal fraction, e.g. 0.125 = 12.5%) via Newton-Raphson
+/// with safe bisection fallback. Cashflows are `(days_from_start, signed_amount_paise)`.
+fn compute_xirr_fraction(cashflows: &[(i64, i64)]) -> Option<f64> {
+    if cashflows.len() < 2 {
+        return None;
+    }
+    let has_pos = cashflows.iter().any(|&(_, a)| a > 0);
+    let has_neg = cashflows.iter().any(|&(_, a)| a < 0);
+    if !has_pos || !has_neg {
+        return None;
+    }
+    let t0 = cashflows.iter().map(|&(d, _)| d).min()?;
+    let max_days = cashflows.iter().map(|&(d, _)| d - t0).max()?;
+    if max_days <= 0 {
+        return None;
+    }
+
+    let npv = |rate: f64| -> f64 {
+        cashflows
+            .iter()
+            .map(|&(d, amt)| {
+                let years = (d - t0) as f64 / 365.0;
+                (amt as f64) / (1.0 + rate).powf(years)
+            })
+            .sum()
+    };
+    let d_npv = |rate: f64| -> f64 {
+        cashflows
+            .iter()
+            .map(|&(d, amt)| {
+                let years = (d - t0) as f64 / 365.0;
+                -years * (amt as f64) / (1.0 + rate).powf(years + 1.0)
+            })
+            .sum()
+    };
+
+    let mut r = 0.10_f64;
+    for _ in 0..50 {
+        let f = npv(r);
+        if f.abs() < 1e-4 {
+            return r.is_finite().then_some(r);
+        }
+        let df = d_npv(r);
+        if df.abs() < 1e-12 || !df.is_finite() {
+            break;
+        }
+        let next = r - f / df;
+        if next <= -0.99 || next > 10.0 || !next.is_finite() {
+            break;
+        }
+        if (next - r).abs() < 1e-7 {
+            return Some(next);
+        }
+        r = next;
+    }
+
+    // Bisection fallback over [-90%, +500%].
+    let mut lo = -0.90_f64;
+    let mut hi = 5.0_f64;
+    let mut f_lo = npv(lo);
+    let f_hi = npv(hi);
+    if !f_lo.is_finite() || !f_hi.is_finite() || f_lo * f_hi > 0.0 {
+        return None;
+    }
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        let f_mid = npv(mid);
+        if f_mid.abs() < 1e-4 || (hi - lo).abs() < 1e-7 {
+            return Some(mid);
+        }
+        if f_lo * f_mid <= 0.0 {
+            hi = mid;
+        } else {
+            lo = mid;
+            f_lo = f_mid;
+        }
+    }
+    Some(0.5 * (lo + hi))
 }
 
 #[derive(Debug, Clone)]
@@ -259,6 +347,8 @@ pub fn compute_fifo_summary(
         realized_stcg_paise > 0 || realized_112a_ltcg_paise > SECTION_112A_EXEMPTION_PAISE;
 
     let mut open_lots = Vec::new();
+    let mut total_invested_paise: i64 = 0;
+    let mut total_current_value_paise: i64 = 0;
     for ((folio_no, isin), queue) in queues {
         let nav_opt = nav_micros_by_isin.get(&isin).copied();
         let category = categories.get(&isin).copied().unwrap_or(TaxCategory::Unmapped);
@@ -269,6 +359,9 @@ pub fn compute_fifo_summary(
             let current_value_paise = nav_opt
                 .map(|nav_micros| ((lot.units_micros as i128) * (nav_micros as i128) / 10_000_000_000) as i64);
             let unrealized_gain_paise = current_value_paise.map(|v| v - lot.cost_basis_paise);
+            total_invested_paise = total_invested_paise.saturating_add(lot.cost_basis_paise);
+            total_current_value_paise = total_current_value_paise
+                .saturating_add(current_value_paise.unwrap_or(lot.cost_basis_paise));
 
             let harvest_eligible = match (jurisdiction, unrealized_gain_paise) {
                 (TaxJurisdiction::In, Some(gain))
@@ -297,6 +390,30 @@ pub fn compute_fifo_summary(
         }
     }
 
+    // Build exact portfolio XIRR cashflows: negative on BUY, positive on SELL/DIVIDEND,
+    // plus terminal open-lot market value on `as_of_date`.
+    let mut xirr_flows: Vec<(i64, i64)> = Vec::new();
+    for tx in transactions {
+        if tx.tx_date.as_str() > as_of_date || tx.amount_paise <= 0 {
+            continue;
+        }
+        let Some(day) = days_from_civil(&tx.tx_date) else {
+            continue;
+        };
+        match tx.tx_type.as_str() {
+            "BUY" => xirr_flows.push((day, -tx.amount_paise)),
+            "SELL" | "DIVIDEND" => xirr_flows.push((day, tx.amount_paise)),
+            _ => {}
+        }
+    }
+    if total_current_value_paise > 0
+        && let Some(as_of_day) = days_from_civil(as_of_date)
+    {
+        xirr_flows.push((as_of_day, total_current_value_paise));
+    }
+    let xirr_bps = compute_xirr_fraction(&xirr_flows)
+        .map(|f| (f * 10_000.0).round().clamp(-9_999.0, 999_999.0) as i32);
+
     Ok(FifoTaxSummary {
         tax_jurisdiction: jurisdiction,
         as_of_date: as_of_date.to_string(),
@@ -308,5 +425,8 @@ pub fn compute_fifo_summary(
         exemption_limit_paise: exemption_limit,
         exemption_used_paise: exemption_used,
         exemption_remaining_paise: exemption_remaining,
+        total_invested_paise,
+        total_current_value_paise,
+        xirr_bps,
     })
 }

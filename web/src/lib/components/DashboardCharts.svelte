@@ -4,20 +4,41 @@
   interface Props {
     rows: BucketPlanRow[];
     investedPaise?: number;
+    currentTotalPaise?: number;
+    xirrBps?: number | null;
     currency?: string;
     zenMode?: boolean;
   }
 
   const PALETTE = ['#7dcfff', '#9d7cd8', '#e0af68', '#73dac6', '#f7768e', '#7aa2f7'];
 
-  let { rows = [], investedPaise = 0, currency = 'INR', zenMode = false }: Props = $props();
+  let {
+    rows = [],
+    investedPaise = 0,
+    currentTotalPaise = 0,
+    xirrBps = null,
+    currency = 'INR',
+    zenMode = false
+  }: Props = $props();
 
-  const totalPaise = $derived(rows.reduce((sum, r) => sum + r.current_value_paise, 0));
-  const baselineInvested = $derived(investedPaise > 0 ? investedPaise : Math.round(totalPaise * 0.84));
-  const gainPaise = $derived(totalPaise - baselineInvested);
-  const gainPct = $derived(
-    baselineInvested > 0 ? ((gainPaise / baselineInvested) * 100).toFixed(1) : '0.0'
+  // Never fabricate invested capital with a fake multiplier.
+  const totalPaise = $derived(
+    currentTotalPaise > 0
+      ? currentTotalPaise
+      : rows.reduce((sum, r) => sum + r.current_value_paise, 0)
   );
+  const hasRealCost = $derived(investedPaise > 0);
+  const gainPaise = $derived(hasRealCost ? totalPaise - investedPaise : 0);
+  const gainPct = $derived(
+    hasRealCost ? ((gainPaise / investedPaise) * 100).toFixed(2) : null
+  );
+  const xirrText = $derived(
+    xirrBps !== null && xirrBps !== undefined ? `${(xirrBps / 100).toFixed(2)}%` : '—'
+  );
+
+  const barMax = $derived(Math.max(totalPaise, investedPaise, 1));
+  const investedBarPct = $derived(hasRealCost ? Math.min(100, (investedPaise / barMax) * 100) : 0);
+  const currentBarPct = $derived(Math.min(100, (totalPaise / barMax) * 100));
 
   // Build crisp SVG donut arc segments (circumference = 2 * pi * 40 ≈ 251.33)
   const CIRCUMFERENCE = 2 * Math.PI * 40;
@@ -31,6 +52,8 @@
         name: r.name,
         pct: (r.current_bps / 100).toFixed(1),
         targetPct: (r.target_bps / 100).toFixed(1),
+        deltaBps: r.current_bps - r.target_bps,
+        valuePaise: r.current_value_paise,
         color: PALETTE[i % PALETTE.length],
         dasharray: `${len} ${CIRCUMFERENCE - len}`,
         dashoffset: -offset
@@ -38,32 +61,6 @@
       offset += len;
       return seg;
     });
-  });
-
-  // Clean invested-vs-current 6-point illustrative trajectory anchored on real totals.
-  const perfPoints = $derived.by(() => {
-    const endCur = totalPaise;
-    const endInv = baselineInvested;
-    const fracs = [0.22, 0.36, 0.51, 0.68, 0.84, 1.0];
-    const growthCurve = [0.2, 0.35, 0.48, 0.69, 0.83, 1.0];
-    const maxVal = Math.max(endCur, endInv, 1);
-
-    const invCoords = fracs.map((f, idx) => {
-      const x = (idx / (fracs.length - 1)) * 280 + 10;
-      const y = 100 - ((endInv * f) / maxVal) * 82;
-      return `${x},${y.toFixed(1)}`;
-    });
-    const curCoords = growthCurve.map((f, idx) => {
-      const x = (idx / (growthCurve.length - 1)) * 280 + 10;
-      const y = 100 - ((endCur * f) / maxVal) * 82;
-      return `${x},${y.toFixed(1)}`;
-    });
-
-    return {
-      invLine: invCoords.join(' '),
-      curLine: curCoords.join(' '),
-      curArea: `10,100 ${curCoords.join(' ')} 290,100`
-    };
   });
 
   function fmtMoney(paise: number): string {
@@ -76,96 +73,179 @@
   }
 </script>
 
-<div class="charts-grid" aria-label="Portfolio performance and allocation charts">
-  <div class="chart-card">
-    <div class="chart-head">
-      <div>
-        <h4>MF Performance</h4>
-        <p class="chart-sub">Current value vs. invested capital</p>
-      </div>
-      <span class="gain-pill" class:gain-neg={gainPaise < 0}>
-        {gainPaise >= 0 ? '+' : ''}{gainPct}%
-      </span>
+<div class="charts-stack" aria-label="Portfolio performance and allocation charts">
+  <!-- 4-KPI Real Performance Strip -->
+  <div class="kpi-strip">
+    <div class="kpi-box kpi-emerald">
+      <span class="kpi-label">Current Value</span>
+      <strong class="kpi-big">{fmtMoney(totalPaise)}</strong>
     </div>
-    <div class="kpi-row">
-      <div>
-        <span class="kpi-label">Current</span>
-        <strong class="kpi-val">{fmtMoney(totalPaise)}</strong>
-      </div>
-      <div>
-        <span class="kpi-label">Invested</span>
-        <strong class="kpi-val muted">{fmtMoney(baselineInvested)}</strong>
-      </div>
-      <div>
-        <span class="kpi-label">Gain</span>
-        <strong class="kpi-val" class:gain-text={gainPaise >= 0} class:loss-text={gainPaise < 0}>
+    <div class="kpi-box kpi-cyan">
+      <span class="kpi-label">Invested Capital</span>
+      <strong class="kpi-big muted">{hasRealCost ? fmtMoney(investedPaise) : '—'}</strong>
+    </div>
+    <div class="kpi-box" class:kpi-emerald={gainPaise >= 0} class:kpi-rose={gainPaise < 0}>
+      <span class="kpi-label">Unrealized Gain</span>
+      {#if gainPct !== null}
+        <strong class="kpi-big" class:gain-text={gainPaise >= 0} class:loss-text={gainPaise < 0}>
           {gainPaise >= 0 ? '+' : ''}{fmtMoney(gainPaise)}
+          <span class="kpi-pct">({gainPaise >= 0 ? '+' : ''}{gainPct}%)</span>
         </strong>
-      </div>
+      {:else}
+        <strong class="kpi-big muted">—</strong>
+      {/if}
     </div>
-    <svg viewBox="0 0 300 110" class="perf-svg" role="img" aria-label="Invested vs current value line chart">
-      <polygon points={perfPoints.curArea} fill="rgba(115, 218, 198, 0.14)" />
-      <polyline
-        points={perfPoints.invLine}
-        fill="none"
-        stroke="#7dcfff"
-        stroke-width="2"
-        stroke-dasharray="4 4"
-      />
-      <polyline points={perfPoints.curLine} fill="none" stroke="#73dac6" stroke-width="2.5" />
-    </svg>
-    <div class="legend-inline">
-      <span><i class="swatch" style="background: #73dac6"></i> Current value</span>
-      <span><i class="swatch swatch-dashed" style="border-color: #7dcfff"></i> Invested</span>
+    <div class="kpi-box kpi-violet">
+      <span class="kpi-label">XIRR (Annualized)</span>
+      <strong
+        class="kpi-big"
+        class:gain-text={xirrBps !== null && xirrBps !== undefined && xirrBps >= 0}
+        class:loss-text={xirrBps !== null && xirrBps !== undefined && xirrBps < 0}
+      >
+        {xirrText}
+      </strong>
     </div>
   </div>
 
-  <div class="chart-card">
-    <div class="chart-head">
-      <div>
-        <h4>Bucket Allocation</h4>
-        <p class="chart-sub">Active portfolio split vs. targets</p>
+  <div class="charts-grid">
+    <!-- Honest Cost vs Current Bar Comparison (no fabricated history) -->
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <h4>Capital vs. Current Value</h4>
+          <p class="chart-sub">Computed strictly from open FIFO tax lots &amp; latest NAVs</p>
+        </div>
+        {#if gainPct !== null}
+          <span class="gain-pill" class:gain-neg={gainPaise < 0}>
+            {gainPaise >= 0 ? '+' : ''}{gainPct}%
+          </span>
+        {/if}
       </div>
+
+      <div class="bars-wrap">
+        <div class="bar-row">
+          <div class="bar-label">
+            <span>Invested</span>
+            <strong>{hasRealCost ? fmtMoney(investedPaise) : '—'}</strong>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill fill-invested" style="width: {investedBarPct}%"></div>
+          </div>
+        </div>
+
+        <div class="bar-row">
+          <div class="bar-label">
+            <span>Current</span>
+            <strong class:gain-text={gainPaise >= 0} class:loss-text={gainPaise < 0}>
+              {fmtMoney(totalPaise)}
+            </strong>
+          </div>
+          <div class="bar-track">
+            <div
+              class="bar-fill"
+              class:fill-current-pos={gainPaise >= 0}
+              class:fill-current-neg={gainPaise < 0}
+              style="width: {currentBarPct}%"
+            ></div>
+          </div>
+        </div>
+      </div>
+
+      {#if xirrBps !== null && xirrBps !== undefined}
+        <p class="chart-sub">
+          Time-weighted cashflow XIRR (buys, sells, dividends &amp; current value):
+          <strong class:gain-text={xirrBps >= 0} class:loss-text={xirrBps < 0}>{xirrText}</strong>
+        </p>
+      {/if}
     </div>
-    <div class="donut-layout">
-      <svg viewBox="0 0 110 110" class="donut-svg" role="img" aria-label="Bucket allocation ring chart">
-        <circle cx="55" cy="55" r="40" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="14" />
-        {#each donutSegments as seg (seg.id)}
-          <circle
-            cx="55"
-            cy="55"
-            r="40"
-            fill="none"
-            stroke={seg.color}
-            stroke-width="14"
-            stroke-dasharray={seg.dasharray}
-            stroke-dashoffset={seg.dashoffset}
-            transform="rotate(-90 55 55)"
-          />
-        {/each}
-        <text x="55" y="52" text-anchor="middle" class="donut-center-label">Buckets</text>
-        <text x="55" y="66" text-anchor="middle" class="donut-center-count">{rows.length}</text>
-      </svg>
-      <ul class="donut-legend">
-        {#each donutSegments as seg (seg.id)}
-          <li>
-            <i class="swatch" style="background: {seg.color}"></i>
-            <span class="leg-name">{seg.name}</span>
-            <span class="leg-pct">
-              <strong>{seg.pct}%</strong>
-              <span class="leg-target">({seg.targetPct}%)</span>
-            </span>
-          </li>
-        {/each}
-      </ul>
+
+    <!-- Real Bucket Allocation Donut Chart -->
+    <div class="chart-card">
+      <div class="chart-head">
+        <div>
+          <h4>Bucket Allocation</h4>
+          <p class="chart-sub">Actual weight vs. target (delta in % pts)</p>
+        </div>
+      </div>
+      <div class="donut-layout">
+        <svg viewBox="0 0 110 110" class="donut-svg" role="img" aria-label="Bucket allocation ring chart">
+          <circle cx="55" cy="55" r="40" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="14" />
+          {#each donutSegments as seg (seg.id)}
+            <circle
+              cx="55"
+              cy="55"
+              r="40"
+              fill="none"
+              stroke={seg.color}
+              stroke-width="14"
+              stroke-dasharray={seg.dasharray}
+              stroke-dashoffset={seg.dashoffset}
+              transform="rotate(-90 55 55)"
+            />
+          {/each}
+          <text x="55" y="52" text-anchor="middle" class="donut-center-label">Buckets</text>
+          <text x="55" y="66" text-anchor="middle" class="donut-center-count">{rows.length}</text>
+        </svg>
+        <ul class="donut-legend">
+          {#each donutSegments as seg (seg.id)}
+            <li>
+              <i class="swatch" style="background: {seg.color}"></i>
+              <span class="leg-name">{seg.name}</span>
+              <span class="leg-pct">
+                <strong>{seg.pct}%</strong>
+                <span class="leg-target">({seg.targetPct}%)</span>
+              </span>
+            </li>
+          {/each}
+        </ul>
+      </div>
     </div>
   </div>
 </div>
 
 <style>
+  .charts-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+  }
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 0.75rem;
+  }
+  .kpi-box {
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 0.7rem;
+    padding: 0.8rem 0.95rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .kpi-emerald {
+    border-left: 3px solid #73dac6;
+  }
+  .kpi-cyan {
+    border-left: 3px solid #7dcfff;
+  }
+  .kpi-rose {
+    border-left: 3px solid #f7768e;
+  }
+  .kpi-violet {
+    border-left: 3px solid #9d7cd8;
+  }
+  .kpi-big {
+    font-size: 1.15rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .kpi-pct {
+    font-size: 0.82rem;
+    font-weight: 600;
+    margin-left: 0.2rem;
+  }
   .charts-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
     gap: 1rem;
   }
   .chart-card {
@@ -174,7 +254,7 @@
     padding: 1rem;
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
+    gap: 0.75rem;
   }
   .chart-head {
     display: flex;
@@ -189,7 +269,7 @@
   .chart-sub {
     margin: 0.15rem 0 0;
     font-size: 0.78rem;
-    opacity: 0.72;
+    opacity: 0.74;
   }
   .gain-pill {
     padding: 0.2rem 0.55rem;
@@ -203,22 +283,13 @@
     background: rgba(247, 118, 142, 0.16);
     color: #f7768e;
   }
-  .kpi-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 0.75rem;
-  }
   .kpi-label {
     display: block;
     font-size: 0.72rem;
-    opacity: 0.65;
-  }
-  .kpi-val {
-    font-size: 0.95rem;
-    font-variant-numeric: tabular-nums;
+    opacity: 0.68;
   }
   .muted {
-    opacity: 0.8;
+    opacity: 0.82;
   }
   .gain-text {
     color: #73dac6;
@@ -226,15 +297,42 @@
   .loss-text {
     color: #f7768e;
   }
-  .perf-svg {
-    width: 100%;
-    height: auto;
-  }
-  .legend-inline {
+  .bars-wrap {
     display: flex;
-    gap: 1rem;
-    font-size: 0.75rem;
+    flex-direction: column;
+    gap: 0.65rem;
+    margin-top: 0.25rem;
+  }
+  .bar-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .bar-label {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .bar-track {
+    height: 0.8rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 999px;
+  }
+  .fill-invested {
+    background: #7dcfff;
     opacity: 0.8;
+  }
+  .fill-current-pos {
+    background: #73dac6;
+  }
+  .fill-current-neg {
+    background: #f7768e;
   }
   .swatch {
     display: inline-block;
@@ -242,13 +340,6 @@
     height: 8px;
     border-radius: 999px;
     margin-right: 0.35rem;
-  }
-  .swatch-dashed {
-    background: transparent;
-    border-bottom: 2px dashed;
-    border-radius: 0;
-    height: 0;
-    vertical-align: middle;
   }
   .donut-layout {
     display: flex;

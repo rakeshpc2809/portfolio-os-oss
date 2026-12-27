@@ -3,13 +3,20 @@
   import { getAuthToken, isDesktopApp, setAuthToken } from './lib/desktop-api';
 
   let tokenInput = $state(getAuthToken());
-  let showTokenBar = $state(false);
+  let showTokenBar = $state(!isDesktopApp() && !getAuthToken());
+  let authRequiredMsg = $state<string | null>(null);
   let zenMode = $state(false);
 
   function saveToken() {
     setAuthToken(tokenInput);
     showTokenBar = false;
+    authRequiredMsg = null;
     window.location.reload();
+  }
+
+  function handleAuthRequired() {
+    showTokenBar = true;
+    authRequiredMsg = 'Enter your local API token to unlock Portfolio OS.';
   }
 </script>
 
@@ -18,7 +25,7 @@
     <div class="brand">
       <span class="brand-dot" aria-hidden="true"></span>
       <h1>Portfolio OS</h1>
-      <span class="mode-badge">{isDesktopApp() ? 'Desktop IPC' : 'Local HTTP'}</span>
+      <span class="mode-badge">{isDesktopApp() ? 'Desktop App' : 'Local Browser'}</span>
     </div>
 
     <div class="header-actions">
@@ -31,7 +38,7 @@
             showTokenBar = !showTokenBar;
           }}
         >
-          {getAuthToken() ? 'API Token: Set' : 'Set API Token'}
+          {getAuthToken() ? 'API Token' : 'Set API Token'}
         </button>
       {/if}
       <button type="button" class="header-btn" onclick={() => (zenMode = !zenMode)}>
@@ -48,19 +55,27 @@
         saveToken();
       }}
     >
-      <label for="api-auth-token">Bearer token (optional, sent as <code>Authorization: Bearer</code>):</label>
-      <input
-        id="api-auth-token"
-        type="password"
-        bind:value={tokenInput}
-        placeholder="Paste API_AUTH_TOKEN"
-      />
-      <button type="submit" class="header-btn primary">Save &amp; Reload</button>
+      <div class="token-copy">
+        <strong>{authRequiredMsg ?? 'Connect to your local server'}</strong>
+        <span>
+          Run <code>cat core-rs/data/.api_auth_token</code> and paste the token here (stored only
+          in this browser).
+        </span>
+      </div>
+      <div class="token-controls">
+        <input
+          id="api-auth-token"
+          type="password"
+          bind:value={tokenInput}
+          placeholder="Paste API_AUTH_TOKEN"
+        />
+        <button type="submit" class="header-btn primary">Connect</button>
+      </div>
     </form>
   {/if}
 
   <main class="app-main">
-    <SetupRebalancePanel bind:zenMode />
+    <SetupRebalancePanel bind:zenMode onAuthRequired={handleAuthRequired} />
   </main>
 </div>
 
@@ -128,18 +143,31 @@
   }
   .token-bar {
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    gap: 0.65rem;
+    padding: 0.9rem 1.1rem;
+    border: 1px solid rgba(115, 218, 198, 0.4);
+    border-radius: 0.75rem;
+    background: rgba(115, 218, 198, 0.06);
+    font-size: 0.85rem;
+  }
+  .token-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+  .token-copy span {
+    opacity: 0.85;
+  }
+  .token-controls {
+    display: flex;
     gap: 0.6rem;
     flex-wrap: wrap;
-    padding: 0.75rem 1rem;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    border-radius: 0.65rem;
-    font-size: 0.84rem;
   }
-  .token-bar input {
+  .token-controls input {
     flex: 1;
-    min-width: 180px;
-    padding: 0.38rem 0.6rem;
+    min-width: 220px;
+    padding: 0.42rem 0.65rem;
     border-radius: 0.45rem;
     border: 1px solid rgba(255, 255, 255, 0.2);
     background: rgba(0, 0, 0, 0.25);
