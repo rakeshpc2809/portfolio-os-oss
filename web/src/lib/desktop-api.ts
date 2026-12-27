@@ -75,6 +75,7 @@ export interface RebalancePlan {
   verdict: string;
   rows: BucketPlanRow[];
   trim_routes?: TrimRouteAllocation[];
+  trim_cash_overflow_paise?: number;
 }
 
 export type WaterfallTier =
@@ -343,9 +344,11 @@ export interface FifoTaxSummary {
   as_of_date: string;
   open_lots: OpenTaxLot[];
   realized_ltcg_paise: number;
+  realized_non_112a_ltcg_paise?: number;
   realized_stcg_paise: number;
   realized_dividend_paise: number;
   unmapped_isins: string[];
+  missing_nav_isins?: string[];
   exemption_limit_paise: number;
   exemption_used_paise: number;
   exemption_remaining_paise: number;
@@ -359,7 +362,8 @@ export interface CasSchemeSummary {
   isin: string;
   scheme_name: string;
   suggestion: {
-    bucket_id: string;
+    suggested_bucket_id: string;
+    suggested_label?: string;
     confidence: string;
     reason: string;
   };

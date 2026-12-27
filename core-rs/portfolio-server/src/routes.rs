@@ -14,6 +14,7 @@ use portfolio_core::nav::NavCacheStatus;
 use portfolio_core::policy::PolicyConfig;
 use portfolio_core::rebalance::RebalancePlan;
 use serde::Deserialize;
+use subtle::ConstantTimeEq;
 
 use crate::config::ServerConfig;
 
@@ -110,14 +111,7 @@ pub struct FifoSummaryQuery {
 
 /// Constant-time byte comparison to avoid timing leaks on bearer tokens.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff: u8 = 0;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+    a.ct_eq(b).into()
 }
 
 fn is_allowed_host(headers: &HeaderMap, port: u16) -> bool {
@@ -175,17 +169,29 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/policy/presets", get(get_policy_presets))
         .route("/api/v1/rebalance/plan", post(plan_fresh_inflow))
         .route("/api/v1/rebalance/waterfall", post(build_trim_waterfall))
-        .route("/api/v1/imports/csv/preview", post(preview_csv_import))
-        .route("/api/v1/imports/csv/commit", post(commit_csv_import))
+        .route(
+            "/api/v1/imports/csv/preview",
+            post(preview_csv_import).layer(DefaultBodyLimit::max(15 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/imports/csv/commit",
+            post(commit_csv_import).layer(DefaultBodyLimit::max(15 * 1024 * 1024)),
+        )
         .route(
             "/api/v1/imports/cas/parse",
             post(parse_cas_pdf).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
         )
-        .route("/api/v1/imports/cas/commit", post(commit_parsed_transactions))
+        .route(
+            "/api/v1/imports/cas/commit",
+            post(commit_parsed_transactions).layer(DefaultBodyLimit::max(15 * 1024 * 1024)),
+        )
         .route("/api/v1/imports/{batch_id}", delete(undo_import_batch))
         .route("/api/v1/transactions", delete(clear_all_transactions))
         .route("/api/v1/nav/status", get(get_nav_cache_status))
-        .route("/api/v1/nav/ingest", post(ingest_amfi_nav_txt))
+        .route(
+            "/api/v1/nav/ingest",
+            post(ingest_amfi_nav_txt).layer(DefaultBodyLimit::max(15 * 1024 * 1024)),
+        )
         .route("/api/v1/nav/sync", post(sync_amfi_navs))
         .route("/api/v1/tax/fifo-summary", get(get_fifo_tax_summary))
         .layer(middleware::from_fn_with_state(state.clone(), security_guard))
@@ -350,11 +356,11 @@ async fn ingest_amfi_nav_txt(
     State(state): State<AppState>,
     Json(req): Json<NavIngestRequest>,
 ) -> Result<Json<NavCacheStatus>, (StatusCode, String)> {
-    state
-        .core
-        .ingest_amfi_nav_txt(&req.nav_txt)
+    tokio::task::spawn_blocking(move || state.core.ingest_amfi_nav_txt(&req.nav_txt))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map(Json)
-        .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
 }
 
 async fn sync_amfi_navs(

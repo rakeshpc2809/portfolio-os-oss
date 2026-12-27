@@ -104,15 +104,18 @@ fn extract_folio(line: &str) -> Option<String> {
     } else {
         return None;
     };
-    let token = after
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .trim_matches('/');
+    // Keep folio sub-account suffix without spaces (e.g. "12345678 / 90" -> "12345678/90")
+    // so dedup matches broker CSV exports that keep "/90".
+    let parts: Vec<&str> = after.split_whitespace().collect();
+    let token = if parts.len() >= 3 && parts[1] == "/" {
+        format!("{}/{}", parts[0].trim_matches('/'), parts[2].trim_matches('/'))
+    } else {
+        parts.first().copied().unwrap_or("").trim_matches('/').to_string()
+    };
     if token.is_empty() {
         None
     } else {
-        Some(token.to_string())
+        Some(token)
     }
 }
 
@@ -142,7 +145,10 @@ fn flush_cas_record(
         return;
     }
 
-    let mut tx_type = if lower.contains("redemption")
+    let tx_type = if lower.contains("reinvest") {
+        // Reinvested dividends/IDCW create new units -> BUY (must match csv_import.rs).
+        "BUY"
+    } else if lower.contains("redemption")
         || lower.contains("redeem")
         || lower.contains("switch out")
         || lower.contains("switch-out")
@@ -160,6 +166,7 @@ fn flush_cas_record(
     } else {
         "BUY"
     };
+    let mut tx_type = tx_type;
 
     let numeric: Vec<&str> = record
         .split_whitespace()
@@ -438,6 +445,20 @@ Nippon India Consumption Fund - ISIN: INF204K01001
         assert_eq!(parsed.transactions[1].tx_type, "SELL");
         assert_eq!(parsed.transactions[1].units_micros, 100_000_000);
     }
+
+    #[test]
+    fn dividend_reinvestment_maps_to_buy_not_dividend() {
+        let cas = "\
+Folio No: 11112222
+Test Fund - ISIN: INF204K01001
+01-Jan-2026 IDCW Reinvestment 1,000.00 10.000 100.0000 10.000
+15-Feb-2026 Dividend Payout 500.00 0.000 100.0000 10.000
+";
+        let parsed = parse_cas_text(cas);
+        assert_eq!(parsed.transactions.len(), 2);
+        assert_eq!(parsed.transactions[0].tx_type, "BUY");
+        assert_eq!(parsed.transactions[1].tx_type, "DIVIDEND");
+    }
 }
 
 /// Hard safety caps to prevent PDF decompression bombs / OOM crashes.
@@ -446,42 +467,68 @@ pub const MAX_PDF_PAGES: usize = 200;
 pub const MAX_EXTRACTED_TEXT_BYTES: usize = 10 * 1024 * 1024; // 10 MB
 
 /// Pipes an already-decrypted PDF through `pdftotext -layout - -` when available
-/// (zero temp files, zero password on argv/procfs). Preserves CAMS/KFintech table rows.
+/// (zero temp files, zero password on argv/procfs, zeroized decrypted bytes, 15s timeout).
 fn extract_text_layout(doc: &mut Document, page_numbers: &[u32]) -> Result<String, String> {
     use std::io::{Read, Write};
     use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    let mut decrypted = Vec::new();
-    if doc.save_to(&mut decrypted).is_ok()
-        && let Ok(mut child) = Command::new("pdftotext")
+    let mut raw_decrypted = Vec::new();
+    if doc.save_to(&mut raw_decrypted).is_ok() {
+        let decrypted = zeroize::Zeroizing::new(raw_decrypted);
+        if let Ok(mut child) = Command::new("pdftotext")
             .args(["-layout", "-enc", "UTF-8", "-", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-    {
-        let writer = child.stdin.take().map(|mut stdin| {
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(&decrypted);
-            })
-        });
-        let read_res = child.stdout.take().map(|stdout| {
-            let mut text = String::new();
-            let ok = stdout
-                .take(MAX_EXTRACTED_TEXT_BYTES as u64 + 1)
-                .read_to_string(&mut text)
-                .is_ok();
-            (ok, text)
-        });
-        if let Some(h) = writer {
-            let _ = h.join();
-        }
-        let status_ok = child.wait().map(|s| s.success()).unwrap_or(false);
-        if let Some((true, text)) = read_res
-            && status_ok
-            && !text.trim().is_empty()
         {
-            return Ok(text);
+            let writer = child.stdin.take().map(|mut stdin| {
+                let buf = zeroize::Zeroizing::new(decrypted.as_slice().to_vec());
+                std::thread::spawn(move || {
+                    let _ = stdin.write_all(&buf);
+                })
+            });
+
+            let stdout = child.stdout.take();
+            let reader = stdout.map(|s| {
+                std::thread::spawn(move || {
+                    let mut text = String::new();
+                    let ok = s
+                        .take(MAX_EXTRACTED_TEXT_BYTES as u64 + 1)
+                        .read_to_string(&mut text)
+                        .is_ok();
+                    (ok, text)
+                })
+            });
+
+            let deadline = Instant::now() + Duration::from_secs(15);
+            let mut timed_out = false;
+            let status_ok = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.success(),
+                    Ok(None) if Instant::now() >= deadline => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        timed_out = true;
+                        break false;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                    Err(_) => break false,
+                }
+            };
+
+            if let Some(h) = writer {
+                let _ = h.join();
+            }
+            if !timed_out
+                && status_ok
+                && let Some(r) = reader
+                && let Ok((true, text)) = r.join()
+                && !text.trim().is_empty()
+            {
+                return Ok(text);
+            }
         }
     }
 

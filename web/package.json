@@ -17,11 +17,5 @@
     "svelte-check": "^4.7.7",
     "typescript": "~6.0.3",
     "vite": "^8.4.6"
-  },
-  "dependencies": {
-    "@lucide/svelte": "^1.61.0",
-    "clsx": "^2.1.1",
-    "layerchart": "^2.16.0",
-    "lightweight-charts": "^5.2.1"
   }
 }

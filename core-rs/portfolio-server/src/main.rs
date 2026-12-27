@@ -28,9 +28,10 @@ async fn main() {
     }
     if !is_loopback {
         eprintln!(
-            "Warning: binding to non-loopback host '{}' with Bearer auth enabled.",
+            "Refusing to bind to non-loopback host '{}'. portfolio-server is loopback-only (use 127.0.0.1, localhost, or ::1).",
             config.host
         );
+        std::process::exit(1);
     }
 
     let core = PortfolioCore::open(&config.sqlite_path).expect("failed to open SQLite database");

@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fifo::{FifoTaxSummary, OpenTaxLot};
+use crate::fifo::FifoTaxSummary;
 use crate::models::BucketValuation;
-use crate::policy::{BPS_TOTAL, BucketRole, PolicyConfig, TaxCategory};
+use crate::policy::{BPS_TOTAL, BucketRole, DriftMode, PolicyConfig, TaxCategory, TaxJurisdiction};
 
 /// Finance Act (No. 2) 2024 statutory rates in basis points + mandatory 4% cess.
 pub const EQUITY_LTCG_BASE_BPS: i128 = 1_250; // 12.5%
@@ -93,6 +93,8 @@ pub struct RebalancePlan {
     pub rows: Vec<BucketPlanRow>,
     #[serde(default)]
     pub trim_routes: Vec<TrimRouteAllocation>,
+    #[serde(default)]
+    pub trim_cash_overflow_paise: i64,
 }
 
 /// Computes tax drag in integer paise including 4% Health & Education Cess.
@@ -115,13 +117,28 @@ pub fn compute_tax_drag_paise(
     (raw / (BPS_TOTAL as i128 * BPS_TOTAL as i128)) as i64
 }
 
+/// Mutable working lot for FIFO trim simulation so partial sells in one tier
+/// decrement remaining units/value/gain and can NEVER be double-sold by a later tier.
+#[derive(Debug, Clone)]
+struct WorkingLot {
+    folio_no: String,
+    isin: String,
+    acquired_date: String,
+    holding_days: i64,
+    is_ltcg: bool,
+    units_micros: i64,
+    current_value_paise: i64,
+    unrealized_gain_paise: i64,
+}
+
 /// Strict RTA FIFO v3.0 4-tier tax-aware trim waterfall:
 ///   Step 0: Legacy phase-out lots (never stalled at Sec 112A cap)
 ///   Tier 1: Loss-harvest lots (guarded by `harmful_loss_harvest_guard`)
 ///   Tier 2: Equity LTCG within remaining Sec 112A exemption (₹0 tax)
 ///   Tier 3: Taxable LTCG beyond exemption (dampened by `taxable_trim_fraction_bps`)
 ///   Tier 4: STCG only when `urgent` is true
-/// Respects `exit_load_days` on non-urgent trims and consumes strictly FIFO per `(folio_no, isin)`.
+/// Respects `exit_load_days` on non-urgent trims, consumes strictly FIFO per `(folio_no, isin)`,
+/// restricts active-bucket sells to `overweight_buckets` when supplied, and respects `TaxJurisdiction::None`.
 pub fn build_trim_waterfall(
     policy: &PolicyConfig,
     summary: &FifoTaxSummary,
@@ -129,8 +146,24 @@ pub fn build_trim_waterfall(
     urgent: bool,
     allow_taxable: bool,
 ) -> WaterfallResult {
+    build_trim_waterfall_for_buckets(policy, summary, target_trim_paise, urgent, allow_taxable, None)
+}
+
+pub fn build_trim_waterfall_for_buckets(
+    policy: &PolicyConfig,
+    summary: &FifoTaxSummary,
+    target_trim_paise: i64,
+    urgent: bool,
+    allow_taxable: bool,
+    overweight_buckets: Option<&HashSet<String>>,
+) -> WaterfallResult {
     let mut remaining = target_trim_paise.max(0);
-    let mut exemption_left = summary.exemption_remaining_paise.max(0);
+    let is_india_tax = policy.tax_jurisdiction == TaxJurisdiction::In;
+    let mut exemption_left = if is_india_tax {
+        summary.exemption_remaining_paise.max(0)
+    } else {
+        0
+    };
     let initial_exemption = exemption_left;
     let mut total_tax_drag: i64 = 0;
     let mut satisfied: i64 = 0;
@@ -138,36 +171,49 @@ pub fn build_trim_waterfall(
     let mut skipped_exit_load = false;
 
     let mut role_by_isin: HashMap<&str, BucketRole> = HashMap::new();
+    let mut bucket_id_by_isin: HashMap<&str, &str> = HashMap::new();
     let mut cat_by_isin: HashMap<&str, TaxCategory> = HashMap::new();
     let mut exit_load_by_isin: HashMap<&str, u16> = HashMap::new();
     for b in &policy.buckets {
         for s in &b.schemes {
             role_by_isin.insert(s.isin.as_str(), b.role);
+            bucket_id_by_isin.insert(s.isin.as_str(), b.id.as_str());
             cat_by_isin.insert(s.isin.as_str(), s.tax_category);
             exit_load_by_isin.insert(s.isin.as_str(), s.exit_load_days);
         }
     }
 
-    // Group open lots strictly FIFO per (folio_no, isin).
-    let mut fifo_queues: BTreeMap<(String, String), Vec<&OpenTaxLot>> = BTreeMap::new();
+    // Group mutable working lots strictly FIFO per (folio_no, isin).
+    let mut fifo_queues: BTreeMap<(String, String), Vec<WorkingLot>> = BTreeMap::new();
     for lot in &summary.open_lots {
-        if lot.current_value_paise.unwrap_or(0) <= 0 || lot.units_micros <= 0 {
+        let cur_val = lot.current_value_paise.unwrap_or(0);
+        if cur_val <= 0 || lot.units_micros <= 0 {
             continue;
         }
         fifo_queues
             .entry((lot.folio_no.clone(), lot.isin.clone()))
             .or_default()
-            .push(lot);
+            .push(WorkingLot {
+                folio_no: lot.folio_no.clone(),
+                isin: lot.isin.clone(),
+                acquired_date: lot.acquired_date.clone(),
+                holding_days: lot.holding_days,
+                is_ltcg: lot.is_ltcg,
+                units_micros: lot.units_micros,
+                current_value_paise: cur_val,
+                unrealized_gain_paise: lot.unrealized_gain_paise.unwrap_or(0),
+            });
     }
     for lots in fifo_queues.values_mut() {
         lots.sort_by(|a, b| a.acquired_date.cmp(&b.acquired_date));
     }
 
-    // Track consumed lot indices per queue so we never skip an older FIFO lot.
     let mut next_idx: HashMap<(String, String), usize> = HashMap::new();
 
-    let has_taxable_gains = summary.realized_stcg_paise > 0
-        || summary.realized_ltcg_paise > summary.exemption_limit_paise;
+    let has_taxable_gains = is_india_tax
+        && (summary.realized_stcg_paise > 0
+            || summary.realized_non_112a_ltcg_paise > 0
+            || summary.realized_ltcg_paise > summary.exemption_limit_paise);
     let dampen_bps = i128::from(policy.triggers.taxable_trim_fraction_bps.min(BPS_TOTAL));
 
     let tiers: &[WaterfallTier] = &[
@@ -215,39 +261,54 @@ pub fn build_trim_waterfall(
                 .get(key.1.as_str())
                 .copied()
                 .unwrap_or(BucketRole::Excluded);
+            if role == BucketRole::Excluded {
+                continue;
+            }
+            // Only allow selling LegacyPhaseOut lots + lots belonging to overweight active buckets.
+            if role == BucketRole::Active
+                && let Some(allowed) = overweight_buckets
+            {
+                let in_overweight = bucket_id_by_isin
+                    .get(key.1.as_str())
+                    .is_some_and(|bid| allowed.contains(*bid));
+                if !in_overweight {
+                    continue;
+                }
+            }
+
             let category = cat_by_isin
                 .get(key.1.as_str())
                 .copied()
                 .unwrap_or(TaxCategory::Unmapped);
             let required_exit_days = exit_load_by_isin.get(key.1.as_str()).copied().unwrap_or(0);
 
-            if role == BucketRole::Excluded {
-                continue;
-            }
-
-            let queue = &fifo_queues[&key];
             loop {
                 if tier_budget <= 0 {
                     break;
                 }
                 let idx = next_idx.get(&key).copied().unwrap_or(0);
-                let Some(lot) = queue.get(idx) else {
+                let Some(lot) = fifo_queues.get_mut(&key).and_then(|q| q.get_mut(idx)) else {
                     break;
                 };
+                if lot.current_value_paise <= 0 || lot.units_micros <= 0 {
+                    next_idx.insert(key.clone(), idx + 1);
+                    continue;
+                }
                 if !urgent && lot.holding_days < i64::from(required_exit_days) {
                     skipped_exit_load = true;
                     break;
                 }
 
-                let cur_val = lot.current_value_paise.unwrap_or(0);
-                let gain = lot.unrealized_gain_paise.unwrap_or(0);
+                let cur_val = lot.current_value_paise;
+                let gain = lot.unrealized_gain_paise;
                 let is_legacy = role == BucketRole::LegacyPhaseOut;
 
                 let matches_tier = match tier {
                     WaterfallTier::LegacyPhaseOut => is_legacy && (lot.is_ltcg || gain <= 0),
                     WaterfallTier::LossHarvest => !is_legacy && gain < 0,
                     WaterfallTier::LtcgWithinExemption => {
-                        !is_legacy
+                        is_india_tax
+                            && !is_legacy
                             && category == TaxCategory::EquityDomestic
                             && lot.is_ltcg
                             && gain >= 0
@@ -270,28 +331,23 @@ pub fn build_trim_waterfall(
                     break;
                 }
 
-                let units_sold = if cur_val > 0 {
-                    ((lot.units_micros as i128) * (take_val as i128) / (cur_val as i128)) as i64
-                } else {
-                    0
-                };
-                let gain_slice = if cur_val > 0 {
-                    ((gain as i128) * (take_val as i128) / (cur_val as i128)) as i64
-                } else {
-                    0
-                };
+                let units_sold =
+                    ((lot.units_micros as i128) * (take_val as i128) / (cur_val as i128)) as i64;
+                let gain_slice =
+                    ((gain as i128) * (take_val as i128) / (cur_val as i128)) as i64;
 
-                let (exemption_applied, taxable_amount, tax_drag) =
-                    if category == TaxCategory::EquityDomestic && lot.is_ltcg && gain_slice > 0 {
-                        let applied = gain_slice.min(exemption_left);
-                        exemption_left -= applied;
-                        let taxable = (gain_slice - applied).max(0);
-                        (applied, taxable, compute_tax_drag_paise(taxable, true, category))
-                    } else if gain_slice > 0 {
-                        (0, gain_slice, compute_tax_drag_paise(gain_slice, lot.is_ltcg, category))
-                    } else {
-                        (0, 0, 0)
-                    };
+                let (exemption_applied, taxable_amount, tax_drag) = if !is_india_tax {
+                    (0, 0, 0)
+                } else if category == TaxCategory::EquityDomestic && lot.is_ltcg && gain_slice > 0 {
+                    let applied = gain_slice.min(exemption_left);
+                    exemption_left -= applied;
+                    let taxable = (gain_slice - applied).max(0);
+                    (applied, taxable, compute_tax_drag_paise(taxable, true, category))
+                } else if gain_slice > 0 {
+                    (0, gain_slice, compute_tax_drag_paise(gain_slice, lot.is_ltcg, category))
+                } else {
+                    (0, 0, 0)
+                };
 
                 steps.push(WaterfallStep {
                     tier,
@@ -307,13 +363,17 @@ pub fn build_trim_waterfall(
                     tax_drag_paise: tax_drag,
                 });
 
+                // Mutate remaining lot state in-place so partial sales are NEVER double-sold.
+                lot.current_value_paise -= take_val;
+                lot.units_micros -= units_sold;
+                lot.unrealized_gain_paise -= gain_slice;
+
                 satisfied += take_val;
                 remaining -= take_val;
                 tier_budget -= take_val;
                 total_tax_drag += tax_drag;
 
-                // Only advance FIFO pointer when the whole lot is consumed.
-                if take_val >= cur_val {
+                if lot.current_value_paise <= 0 || lot.units_micros <= 0 {
                     next_idx.insert(key.clone(), idx + 1);
                 } else {
                     break;
@@ -597,8 +657,18 @@ pub fn plan_fresh_inflow(
             0
         };
 
-        let lower = b.target_bps.saturating_sub(b.band_lower_bps);
-        let upper = b.target_bps.saturating_add(b.band_upper_bps);
+        let abs_lower = b.target_bps.saturating_sub(b.band_lower_bps);
+        let abs_upper = b.target_bps.saturating_add(b.band_upper_bps);
+        let rel_delta = ((u32::from(b.target_bps) * u32::from(policy.triggers.relative_band_bps))
+            / u32::from(BPS_TOTAL)) as u16;
+        let rel_lower = b.target_bps.saturating_sub(rel_delta);
+        let rel_upper = b.target_bps.saturating_add(rel_delta);
+        let (lower, upper) = match policy.triggers.mode {
+            DriftMode::AbsoluteBand => (abs_lower, abs_upper),
+            DriftMode::RelativeBand => (rel_lower, rel_upper),
+            // BOTH: tighter inner band (max lower, min upper) triggers first.
+            DriftMode::Both => (abs_lower.max(rel_lower), abs_upper.min(rel_upper)),
+        };
         let status = if active_corpus == 0 || cur_bps < lower {
             needs_attention.push(&b.name);
             BucketStatus::Underweight
@@ -637,8 +707,8 @@ pub fn plan_fresh_inflow(
         });
     }
 
-    let (trim_routes, _trim_cash_left) =
-        route_trim_proceeds(policy, &rows, active_corpus, total_trim);
+    let (trim_routes, trim_cash_overflow_paise) =
+        route_trim_proceeds(policy, &rows, post_corpus, total_trim);
 
     let verdict = if active_corpus == 0 {
         "Add transactions or import CAS/CSV to see your rebalance plan.".to_string()
@@ -660,12 +730,14 @@ pub fn plan_fresh_inflow(
         verdict,
         rows,
         trim_routes,
+        trim_cash_overflow_paise,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fifo::OpenTaxLot;
     use crate::policy::{BucketConfig, SchemeRule};
 
     fn test_policy() -> PolicyConfig {
@@ -788,9 +860,11 @@ mod tests {
                 },
             ],
             realized_ltcg_paise: 0,
+            realized_non_112a_ltcg_paise: 0,
             realized_stcg_paise: 0,
             realized_dividend_paise: 0,
             unmapped_isins: vec![],
+            missing_nav_isins: vec![],
             exemption_limit_paise: 12_500_000,
             exemption_used_paise: 0,
             exemption_remaining_paise: 12_500_000,
@@ -907,5 +981,76 @@ mod tests {
         assert_eq!(routes[0].target_bucket_id, "gold");
         assert_eq!(routes[0].amount_paise, 4_000_000);
         assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn waterfall_never_sells_underweight_bucket_or_double_sells_partial_lot() {
+        let mut policy = test_policy();
+        policy.triggers.taxable_trim_fraction_bps = 10_000; // no dampening so remaining hits tier 3
+        let mut overweight = HashSet::new();
+        overweight.insert("core".to_string());
+
+        let summary = FifoTaxSummary {
+            tax_jurisdiction: TaxJurisdiction::In,
+            as_of_date: "2026-12-27".to_string(),
+            open_lots: vec![
+                // Gold is NOT in `overweight` and must never be sold.
+                OpenTaxLot {
+                    folio_no: "F_GOLD".to_string(),
+                    isin: "INF_GOLD_1".to_string(),
+                    acquired_date: "2022-01-01".to_string(),
+                    units_micros: 1_000_000,
+                    cost_basis_paise: 1_000_000,
+                    current_value_paise: Some(5_000_000),
+                    unrealized_gain_paise: Some(4_000_000),
+                    holding_days: 1500,
+                    is_ltcg: true,
+                    harvest_eligible: false,
+                },
+                // Core lot worth 4L with 2L gain; only 1.25L gain is exempt (half the lot).
+                OpenTaxLot {
+                    folio_no: "F_CORE".to_string(),
+                    isin: "INF_CORE_1".to_string(),
+                    acquired_date: "2022-01-01".to_string(),
+                    units_micros: 2_000_000,
+                    cost_basis_paise: 20_000_000,
+                    current_value_paise: Some(40_000_000),
+                    unrealized_gain_paise: Some(20_000_000),
+                    holding_days: 1500,
+                    is_ltcg: true,
+                    harvest_eligible: true,
+                },
+            ],
+            realized_ltcg_paise: 0,
+            realized_non_112a_ltcg_paise: 0,
+            realized_stcg_paise: 0,
+            realized_dividend_paise: 0,
+            unmapped_isins: vec![],
+            missing_nav_isins: vec![],
+            exemption_limit_paise: 12_500_000,
+            exemption_used_paise: 0,
+            exemption_remaining_paise: 12_500_000,
+            total_invested_paise: 21_000_000,
+            total_current_value_paise: 45_000_000,
+            xirr_bps: None,
+        };
+
+        // Target 40L (entire Core lot).
+        // Tier 2 (exempt) sells 25L (12.5L gain), Tier 3 (taxable) sells remaining 15L (7.5L gain).
+        // Total sold must equal EXACTLY 40L (never double-sold) and Gold must never be touched.
+        let wf = build_trim_waterfall_for_buckets(
+            &policy,
+            &summary,
+            40_000_000,
+            false,
+            true,
+            Some(&overweight),
+        );
+        assert!(wf.steps.iter().all(|s| s.isin == "INF_CORE_1"));
+        assert_eq!(wf.satisfied_amount_paise, 40_000_000);
+        assert_eq!(wf.deferred_amount_paise, 0);
+        let total_units: i64 = wf.steps.iter().map(|s| s.units_sold_micros).sum();
+        assert_eq!(total_units, 2_000_000);
+        assert_eq!(wf.ltcg_exemption_consumed_paise, 12_500_000);
     }
 }

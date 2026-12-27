@@ -53,7 +53,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: .
-          tauriScript: npx --yes @tauri-apps/cli
+          tauriScript: npx --yes @tauri-apps/cli@2.9.6
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.0-dev' }}
           releaseName: "Portfolio OS ${{ github.ref_type == 'tag' && github.ref_name || 'Dev Build' }}"
           releaseBody: "Local-first Portfolio OS desktop installers (Linux .AppImage/.deb, macOS .dmg, Windows .msi/.exe). Always verify tax figures against official RTA statements and Form 26AS/AIS."

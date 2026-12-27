@@ -42,6 +42,11 @@ jobs:
         with:
           arguments: --manifest-path core-rs/Cargo.toml check
 
+      - name: Check src-tauri dependencies
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --manifest-path src-tauri/Cargo.toml check
+
   web:
     name: Svelte 5 Audit & Build (web)
     runs-on: ubuntu-latest

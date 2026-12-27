@@ -53,9 +53,13 @@ pub struct FifoTaxSummary {
     pub as_of_date: String,
     pub open_lots: Vec<OpenTaxLot>,
     pub realized_ltcg_paise: i64,
+    #[serde(default)]
+    pub realized_non_112a_ltcg_paise: i64,
     pub realized_stcg_paise: i64,
     pub realized_dividend_paise: i64,
     pub unmapped_isins: Vec<String>,
+    #[serde(default)]
+    pub missing_nav_isins: Vec<String>,
     pub exemption_limit_paise: i64,
     pub exemption_used_paise: i64,
     pub exemption_remaining_paise: i64,
@@ -183,6 +187,9 @@ pub(crate) fn days_between_iso(from: &str, to: &str) -> i64 {
 /// Returns the active Indian Financial Year `(start_iso, end_iso)` containing `iso_date`.
 /// Example: `"2026-12-27"` -> `("2026-04-01", "2027-03-31")`; `"2026-02-15"` -> `("2025-04-01", "2026-03-31")`.
 pub fn active_indian_fy_bounds(iso_date: &str) -> Result<(String, String), String> {
+    if !crate::csv_import::is_iso_date(iso_date.trim()) {
+        return Err(format!("Invalid ISO date '{iso_date}' (expected valid YYYY-MM-DD)."));
+    }
     let mut parts = iso_date.trim().split('-');
     let y: i64 = parts
         .next()
@@ -192,13 +199,6 @@ pub fn active_indian_fy_bounds(iso_date: &str) -> Result<(String, String), Strin
         .next()
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| format!("Invalid ISO date '{iso_date}' (expected YYYY-MM-DD)."))?;
-    let d: u8 = parts
-        .next()
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| format!("Invalid ISO date '{iso_date}' (expected YYYY-MM-DD)."))?;
-    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || parts.next().is_some() {
-        return Err(format!("Invalid ISO date '{iso_date}' (expected YYYY-MM-DD)."));
-    }
     let start_year = if m >= 4 { y } else { y - 1 };
     Ok((
         format!("{start_year}-04-01"),
@@ -245,6 +245,7 @@ pub fn compute_fifo_summary(
     let mut queues: BTreeMap<(String, String), VecDeque<Lot>> = BTreeMap::new();
     let mut realized_ltcg_paise: i64 = 0;
     let mut realized_112a_ltcg_paise: i64 = 0;
+    let mut realized_non_112a_ltcg_paise: i64 = 0;
     let mut realized_stcg_paise: i64 = 0;
     let mut realized_dividend_paise: i64 = 0;
     let mut unmapped_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -304,6 +305,10 @@ pub fn compute_fifo_summary(
                                 realized_112a_ltcg_paise = realized_112a_ltcg_paise
                                     .checked_add(gain)
                                     .ok_or_else(|| "112A LTCG sum overflowed i64".to_string())?;
+                            } else {
+                                realized_non_112a_ltcg_paise = realized_non_112a_ltcg_paise
+                                    .checked_add(gain)
+                                    .ok_or_else(|| "Non-112A LTCG sum overflowed i64".to_string())?;
                             }
                         } else {
                             realized_stcg_paise = realized_stcg_paise
@@ -343,16 +348,21 @@ pub fn compute_fifo_summary(
         TaxJurisdiction::None => (0, 0, 0),
     };
 
-    let has_taxable_gains =
-        realized_stcg_paise > 0 || realized_112a_ltcg_paise > SECTION_112A_EXEMPTION_PAISE;
+    let has_taxable_gains = realized_stcg_paise > 0
+        || realized_non_112a_ltcg_paise > 0
+        || realized_112a_ltcg_paise > SECTION_112A_EXEMPTION_PAISE;
 
     let mut open_lots = Vec::new();
+    let mut missing_nav_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut total_invested_paise: i64 = 0;
     let mut total_current_value_paise: i64 = 0;
     for ((folio_no, isin), queue) in queues {
         let nav_opt = nav_micros_by_isin.get(&isin).copied();
         let category = categories.get(&isin).copied().unwrap_or(TaxCategory::Unmapped);
         for lot in queue {
+            if nav_opt.is_none() {
+                missing_nav_set.insert(isin.clone());
+            }
             let holding_days = days_between_iso(&lot.acquired_date, as_of_date);
             let is_ltcg = is_long_term(&lot.acquired_date, as_of_date, category);
             // units_micros (10^6) * nav_micros (10^6) / 10^10 = value in integer paise (10^2).
@@ -419,9 +429,11 @@ pub fn compute_fifo_summary(
         as_of_date: as_of_date.to_string(),
         open_lots,
         realized_ltcg_paise,
+        realized_non_112a_ltcg_paise,
         realized_stcg_paise,
         realized_dividend_paise,
         unmapped_isins: unmapped_set.into_iter().collect(),
+        missing_nav_isins: missing_nav_set.into_iter().collect(),
         exemption_limit_paise: exemption_limit,
         exemption_used_paise: exemption_used,
         exemption_remaining_paise: exemption_remaining,

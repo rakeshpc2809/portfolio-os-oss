@@ -106,12 +106,47 @@ impl PortfolioCore {
     ) -> Result<rebalance::WaterfallResult, String> {
         let policy = self.get_policy()?;
         let summary = self.get_fifo_tax_summary(as_of_date)?;
-        Ok(rebalance::build_trim_waterfall(
+        // Determine which active buckets are genuinely overweight so underweight buckets
+        // are NEVER sold during a trim waterfall.
+        let mut bucket_by_isin: std::collections::HashMap<&str, &str> =
+            std::collections::HashMap::new();
+        for b in &policy.buckets {
+            for s in &b.schemes {
+                bucket_by_isin.insert(s.isin.as_str(), b.id.as_str());
+            }
+        }
+        let mut val_by_bucket: std::collections::HashMap<String, i64> =
+            std::collections::HashMap::new();
+        for lot in &summary.open_lots {
+            if let Some(bid) = bucket_by_isin.get(lot.isin.as_str()) {
+                let v = lot.current_value_paise.unwrap_or(lot.cost_basis_paise);
+                *val_by_bucket.entry((*bid).to_string()).or_insert(0) += v;
+            }
+        }
+        let valuations: Vec<BucketValuation> = policy
+            .buckets
+            .iter()
+            .filter(|b| b.role == policy::BucketRole::Active)
+            .map(|b| BucketValuation {
+                bucket_id: b.id.clone(),
+                name: b.name.clone(),
+                current_value_paise: val_by_bucket.get(&b.id).copied().unwrap_or(0),
+            })
+            .collect();
+        let plan = rebalance::plan_fresh_inflow(&policy, &valuations, 0)?;
+        let overweight: std::collections::HashSet<String> = plan
+            .rows
+            .iter()
+            .filter(|r| r.status == rebalance::BucketStatus::Overweight)
+            .map(|r| r.bucket_id.clone())
+            .collect();
+        Ok(rebalance::build_trim_waterfall_for_buckets(
             &policy,
             &summary,
             target_trim_paise,
             urgent,
             allow_taxable,
+            Some(&overweight),
         ))
     }
 
@@ -472,7 +507,7 @@ Nippon India Small Cap Fund - Direct Plan - Growth - ISIN: INF204K01K15
         let parsed = cas_parser::parse_cas_text(cas);
         assert_eq!(parsed.schemes.len(), 2);
         assert_eq!(parsed.transactions.len(), 2);
-        assert_eq!(parsed.schemes[0].folio_no, "12345678");
+        assert_eq!(parsed.schemes[0].folio_no, "12345678/90");
         assert_eq!(parsed.schemes[0].suggestion.suggested_bucket_id, "large_cap");
         assert_eq!(parsed.schemes[1].suggestion.suggested_bucket_id, "small_cap");
         assert_eq!(parsed.transactions[0].tx_date, "2026-01-15");

@@ -1,6 +1,6 @@
 use std::env;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Runtime configuration for the optional headless HTTP server.
@@ -80,19 +80,23 @@ fn load_or_create_token(path: &Path) -> Result<String, String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let mut bytes = [0u8; 32];
-    let mut urandom = fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
-    urandom.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut bytes).map_err(|e| format!("CSPRNG failed: {e}"))?;
     let mut hex = String::with_capacity(64);
     for b in bytes {
-        use std::fmt::Write;
+        use std::fmt::Write as _;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    fs::write(path, format!("{hex}\n")).map_err(|e| e.to_string())?;
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts.open(path).map_err(|e| e.to_string())?;
+    file.write_all(format!("{hex}\n").as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(hex)
 }
 

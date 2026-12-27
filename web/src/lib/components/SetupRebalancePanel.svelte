@@ -290,7 +290,7 @@
   }
 
   function fmtCurrency(paise: number): string {
-    if (zenMode) return '₹ ••••••';
+    if (zenMode) return '••••••';
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
       currency: policy?.base_currency || 'INR',
