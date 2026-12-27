@@ -1,0 +1,110 @@
+# Java & Maven
+target/
+core-rs/target/
+src-tauri/target/
+*.class
+*.jar
+*.war
+*.ear
+*.log
+tmp/
+.mvn/wrapper/maven-wrapper.properties
+.metadata
+.project
+.classpath
+.settings/
+.factorypath
+.springBeans
+.recommenders/
+dependency-reduced-pom.xml
+
+# Gradle
+.gradle/
+build/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+pip-log.txt
+pip-delete-this-directory.txt
+.tox/
+.coverage
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+.hypothesis/
+.pytest_cache/
+
+# Node / JS
+node_modules/
+dist/
+.svelte-kit/
+.vite/
+.hallmark/
+
+# Databases & local data files
+/data/
+core-node/data/
+quant-sidecar/data/
+core-node/src/main/resources/data/*
+!core-node/src/main/resources/data/fund_constituents.json
+!core-node/src/main/resources/data/PROVENANCE.md
+home/
+*.db
+*.duckdb
+jdbc:duckdb*
+*.zip
+*.pdf
+*.docx
+portfolio-os-codebase.xml
+*.wal
+*.duckdb.wal
+*.parquet
+
+# Review packages & evidence scripts
+claude_review_package/
+capture_*_evidence.*
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+*.sublime-project
+*.sublime-workspace
+.DS_Store
+
+# OS
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Repomix bundles
+repomix*.xml
+repomix*.md
+!repomix.config.json
+
+
+.aider*
+
+# Service Account Credentials & Secrets
+credentials/
+**/credentials/*.json
+*service_account*.json
+.env
+.env.*
+*.env
+!.env.example
+
+# Testing databases
+.jqwik-database
+verification-screenshots/
+**/.jqwik-database
+extracted_doc.txt

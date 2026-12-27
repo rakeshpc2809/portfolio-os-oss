@@ -1,0 +1,29 @@
+{
+  "model_config_list": [
+    {
+      "config": {
+        "name": "qwen3-8b-int4",
+        "base_path": "/opt/models/openvino/Qwen3-8B-int4",
+        "target_device": "GPU",
+        "plugin_config": {
+          "PERFORMANCE_HINT": "LATENCY",
+          "KV_CACHE_PRECISION": "u8"
+        },
+        "idle_model_unload": true,
+        "idle_timeout_seconds": 300,
+        "speculative_decoding": {
+          "enabled": true,
+          "draft_model_name": "qwen3-0.6b-int4",
+          "draft_model_path": "/opt/models/openvino/Qwen3-0.6B-int4",
+          "num_assistant_tokens": 5
+        },
+        "disable_thinking_for_structured_json": true
+      }
+    }
+  ],
+  "server": {
+    "rest_bind_address": "127.0.0.1",
+    "rest_port": 8000,
+    "max_ram_budget_gb": 5.5
+  }
+}

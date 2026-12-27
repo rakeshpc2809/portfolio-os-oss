@@ -1,0 +1,199 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (by request)
+ * nav: top header and subnav tabs · signature: financial telemetry HUD · states: live, sync, quiet, verified
+ * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: V, financial terminal norms respected while discarding AI slop glows and emojis */
+@import url("./tokens.css");
+@import url("./base.css");
+
+:root {
+  /* Surfaces and Canvas (Console theme OKLCH ladder) */
+  --surface-void: var(--color-paper-3);
+  --surface-base: var(--color-paper);
+  --surface-elevated: var(--color-paper-2);
+  --surface-card: var(--color-paper-2);
+  --surface-card-hover: oklch(23% 0.01 250);
+  --surface-glass: var(--color-paper-2);
+  --surface-glass-card: var(--color-paper-2);
+
+  /* Hairlines and clean borders: no neon wash */
+  --border-hairline: var(--color-rule);
+  --border-subtle: var(--color-rule-2);
+  --border-highlight: var(--color-accent);
+  --glow-cyan: none;
+  --glow-emerald: none;
+  --glow-amber: none;
+  --glow-violet: none;
+  --glow-rose: none;
+
+  /* Accents */
+  --accent-amber: var(--color-accent);
+  --accent-amber-bright: oklch(88% 0.16 80);
+  --accent-amber-bg: var(--color-accent-soft);
+
+  --accent-cyan: var(--color-cool);
+  --accent-cyan-bright: oklch(84% 0.14 245);
+  --accent-cyan-bg: var(--color-cool-soft);
+
+  --accent-emerald: var(--color-ok);
+  --accent-emerald-bright: oklch(82% 0.15 150);
+  --accent-emerald-bg: var(--color-ok-soft);
+
+  --accent-rose: var(--color-bad);
+  --accent-rose-bright: oklch(76% 0.18 25);
+  --accent-rose-bg: var(--color-bad-soft);
+  --accent-crimson: var(--color-bad);
+  --accent-crimson-bright: oklch(76% 0.18 25);
+  --accent-crimson-bg: var(--color-bad-soft);
+
+  --accent-violet: oklch(75% 0.12 300);
+  --accent-violet-bright: oklch(82% 0.14 300);
+  --accent-violet-bg: oklch(27% 0.04 300);
+  --accent-pink: oklch(76% 0.15 350);
+
+  /* Text Contrast Hierarchy */
+  --text-main: var(--color-ink);
+  --text-secondary: var(--color-ink-2);
+  --text-muted: var(--color-muted);
+  --text-dim: oklch(58% 0.01 250);
+
+  /* Typography */
+  --font-brand: var(--font-display);
+  --font-sans: var(--font-body);
+  --font-mono: var(--font-outlier);
+
+  /* Radius Tokens: Restrained, square-to-subtle curvature */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: var(--radius-card);
+  --radius-lg: var(--radius-card);
+  --radius-pill: 9999px;
+
+  /* Crisp, non-bouncy animation */
+  --ease-bounce: var(--ease-out);
+  --ease-smooth: var(--ease-out);
+  --duration-quick: var(--dur-micro);
+  --duration-normal: var(--dur-short);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  background-color: var(--surface-base);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+/* Tabular figures for non-jittering metrics */
+.tnum, [data-tnum] {
+  font-feature-settings: 'tnum' 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp typographic utilities */
+.gradient-text-cyan, .gradient-text-emerald, .gradient-text-amber, .gradient-text-violet {
+  color: var(--text-main);
+  background: none;
+  -webkit-text-fill-color: initial;
+}
+
+/* Custom Console Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--surface-void);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: var(--radius-xs);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-cyan);
+}
+
+/* Neutral backdrop */
+.ambient-mesh {
+  display: none !important;
+}
+
+/* Card panel styles: clean hairline surface, no neon wash */
+.obsidian-card {
+  background: var(--surface-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  transition: border-color var(--duration-quick) ease, background-color var(--duration-quick) ease;
+}
+.obsidian-card:hover {
+  border-color: var(--border-subtle);
+  background: var(--surface-card-hover);
+}
+
+/* Interactive button tactile feel */
+button {
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color var(--duration-quick) ease, 
+              border-color var(--duration-quick) ease,
+              color var(--duration-quick) ease;
+}
+button:active {
+  transform: translateY(1px);
+}
+
+/* Status dots */
+.status-pip {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.status-pip.fresh {
+  background: var(--accent-emerald);
+}
+.status-pip.evaluating {
+  background: var(--accent-amber);
+}
+.status-pip.stale {
+  background: var(--accent-rose);
+}
+
+/* Global Positive & Negative Value Utilities */
+.text-rose, .text-negative, .text-danger, .negative {
+  color: var(--accent-rose-bright) !important;
+}
+
+.text-emerald, .text-positive, .text-success, .positive {
+  color: var(--accent-emerald-bright) !important;
+}
+
+.badge-negative, .badge-danger {
+  background: var(--color-bad-soft) !important;
+  color: var(--color-bad) !important;
+  border: 1px solid var(--color-rule) !important;
+}
+
+.badge-positive, .badge-success {
+  background: var(--color-ok-soft) !important;
+  color: var(--color-ok) !important;
+  border: 1px solid var(--color-rule) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

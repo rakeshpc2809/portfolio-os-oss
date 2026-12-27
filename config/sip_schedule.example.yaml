@@ -1,0 +1,15 @@
+# Example Recurring SIP Schedule
+# Copy to config/sip_schedule.yaml and replace with your own mutual funds and amounts.
+sips:
+  - isin: "INF000000001"
+    amfi_code: "000001"
+    scheme_name: "Example Nifty 50 Index Fund Direct Growth"
+    sip_day_of_month: 10
+    amount_inr: 10000.00
+    rta: "CAMS"
+  - isin: "INF000000002"
+    amfi_code: "000002"
+    scheme_name: "Example Flexi Cap Fund Direct Growth"
+    sip_day_of_month: 15
+    amount_inr: 10000.00
+    rta: "KFINTECH"

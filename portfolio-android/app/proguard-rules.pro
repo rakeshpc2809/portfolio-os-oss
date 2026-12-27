@@ -1,0 +1,4 @@
+-keep class com.portfolioos.sync.v1.** { *; }
+-keep class com.portfolioos.android.data.prefs.** { *; }
+-keep class com.github.luben.zstd.** { *; }
+-dontwarn com.github.luben.zstd.**

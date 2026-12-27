@@ -1,0 +1,409 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "e7f1605f46020e6b5761b420b299021a",
+    "entities": [
+      {
+        "tableName": "portfolio_summary",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `schemaVersion` INTEGER NOT NULL, `generatedAtIso` TEXT NOT NULL, `sourceLedgerHmac` TEXT NOT NULL, `totalInvestedInr` TEXT NOT NULL, `currentValueInr` TEXT NOT NULL, `absoluteReturnInr` TEXT NOT NULL, `xirrPct` TEXT NOT NULL, `athCorpusInr` TEXT NOT NULL, `drawdownFromAthPct` TEXT NOT NULL, `driftStatus` TEXT NOT NULL, `financialYear` TEXT NOT NULL, `realizedLtcg112aInr` TEXT NOT NULL, `exemptionLimit112aInr` TEXT NOT NULL, `remainingExemptionInr` TEXT NOT NULL, `realizedStcg111aInr` TEXT NOT NULL, `harvestableLtcgInr` TEXT NOT NULL, `harvestableLossInr` TEXT NOT NULL, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "columnName": "schemaVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "generatedAtIso",
+            "columnName": "generatedAtIso",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sourceLedgerHmac",
+            "columnName": "sourceLedgerHmac",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalInvestedInr",
+            "columnName": "totalInvestedInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "currentValueInr",
+            "columnName": "currentValueInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "absoluteReturnInr",
+            "columnName": "absoluteReturnInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "xirrPct",
+            "columnName": "xirrPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "athCorpusInr",
+            "columnName": "athCorpusInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "drawdownFromAthPct",
+            "columnName": "drawdownFromAthPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "driftStatus",
+            "columnName": "driftStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "financialYear",
+            "columnName": "financialYear",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "realizedLtcg112aInr",
+            "columnName": "realizedLtcg112aInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "exemptionLimit112aInr",
+            "columnName": "exemptionLimit112aInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remainingExemptionInr",
+            "columnName": "remainingExemptionInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "realizedStcg111aInr",
+            "columnName": "realizedStcg111aInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "harvestableLtcgInr",
+            "columnName": "harvestableLtcgInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "harvestableLossInr",
+            "columnName": "harvestableLossInr",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "buckets",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`bucketId` TEXT NOT NULL, `displayName` TEXT NOT NULL, `targetPct` TEXT NOT NULL, `actualPct` TEXT NOT NULL, `bandLowPct` TEXT NOT NULL, `bandHighPct` TEXT NOT NULL, `driftInr` TEXT NOT NULL, `breached` INTEGER NOT NULL, PRIMARY KEY(`bucketId`))",
+        "fields": [
+          {
+            "fieldPath": "bucketId",
+            "columnName": "bucketId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "displayName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetPct",
+            "columnName": "targetPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "actualPct",
+            "columnName": "actualPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bandLowPct",
+            "columnName": "bandLowPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bandHighPct",
+            "columnName": "bandHighPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "driftInr",
+            "columnName": "driftInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "breached",
+            "columnName": "breached",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "bucketId"
+          ]
+        }
+      },
+      {
+        "tableName": "holdings",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`isin` TEXT NOT NULL, `schemeName` TEXT NOT NULL, `bucketId` TEXT NOT NULL, `assetClass` TEXT NOT NULL, `units` TEXT NOT NULL, `avgNav` TEXT NOT NULL, `latestNav` TEXT NOT NULL, `navDate` TEXT NOT NULL, `investedInr` TEXT NOT NULL, `currentValueInr` TEXT NOT NULL, `unrealizedGainInr` TEXT NOT NULL, `xirrPct` TEXT NOT NULL, `isLegacyExit` INTEGER NOT NULL, PRIMARY KEY(`isin`))",
+        "fields": [
+          {
+            "fieldPath": "isin",
+            "columnName": "isin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemeName",
+            "columnName": "schemeName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bucketId",
+            "columnName": "bucketId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "assetClass",
+            "columnName": "assetClass",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "units",
+            "columnName": "units",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "avgNav",
+            "columnName": "avgNav",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "latestNav",
+            "columnName": "latestNav",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "navDate",
+            "columnName": "navDate",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "investedInr",
+            "columnName": "investedInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "currentValueInr",
+            "columnName": "currentValueInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unrealizedGainInr",
+            "columnName": "unrealizedGainInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "xirrPct",
+            "columnName": "xirrPct",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isLegacyExit",
+            "columnName": "isLegacyExit",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "isin"
+          ]
+        }
+      },
+      {
+        "tableName": "tax_lots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`lotId` TEXT NOT NULL, `isin` TEXT NOT NULL, `schemeName` TEXT NOT NULL, `purchaseDate` TEXT NOT NULL, `units` TEXT NOT NULL, `costPerUnit` TEXT NOT NULL, `effectiveCostPerUnit` TEXT NOT NULL, `currentValueInr` TEXT NOT NULL, `unrealizedGainInr` TEXT NOT NULL, `taxBucket` TEXT NOT NULL, `daysToLtcg` INTEGER NOT NULL, PRIMARY KEY(`lotId`))",
+        "fields": [
+          {
+            "fieldPath": "lotId",
+            "columnName": "lotId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isin",
+            "columnName": "isin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemeName",
+            "columnName": "schemeName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "purchaseDate",
+            "columnName": "purchaseDate",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "units",
+            "columnName": "units",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "costPerUnit",
+            "columnName": "costPerUnit",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "effectiveCostPerUnit",
+            "columnName": "effectiveCostPerUnit",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "currentValueInr",
+            "columnName": "currentValueInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unrealizedGainInr",
+            "columnName": "unrealizedGainInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "taxBucket",
+            "columnName": "taxBucket",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "daysToLtcg",
+            "columnName": "daysToLtcg",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "lotId"
+          ]
+        }
+      },
+      {
+        "tableName": "rebalance_actions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `isin` TEXT NOT NULL, `schemeName` TEXT NOT NULL, `actionType` TEXT NOT NULL, `amountInr` TEXT NOT NULL, `reason` TEXT NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isin",
+            "columnName": "isin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemeName",
+            "columnName": "schemeName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "actionType",
+            "columnName": "actionType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "amountInr",
+            "columnName": "amountInr",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "reason",
+            "columnName": "reason",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e7f1605f46020e6b5761b420b299021a')"
+    ]
+  }
+}
