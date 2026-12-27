@@ -6,7 +6,7 @@ A local-first, low-memory personal portfolio rebalancer and Indian tax-lot (FIFO
 - **Zero-file configuration:** Configure buckets, drift bands, minimum trade amounts, and goals inside the app (saved in local SQLite — no YAML editing required).
 - **Offline-first & private:** Your financial data stays strictly on your machine with zero cloud accounts, ads, or telemetry.
 - **Built-in AMFI NAV sync:** Fetches India's public daily `NAVAll.txt` directly in Rust (`ureq` + `rustls`) with zero API keys and zero Python required.
-- **Pure-Rust CAS PDF & CSV import:** Supports password-protected CAMS/KFintech CAS PDF parsing (`lopdf`, zeroized passwords, strict size/page caps) and broker CSV dry-run diff previews with 1-click undo.
+- **Pure-Rust CAS PDF & CSV import:** Password-protected CAMS/KFintech CAS PDF parsing (`lopdf`, zeroized passwords, strict size/page caps) runs in-process inside the Tauri desktop app, and broker CSV dry-run diff previews with 1-click undo work in both desktop and local HTTP modes.
 - **Desktop app or optional local HTTP:** Runs as a native **Tauri v2** desktop app (calling `portfolio-core` in-process over IPC) or via an optional `127.0.0.1` HTTP server with Bearer auth + DNS rebinding protection.
 
 > **Disclaimer:** Portfolio OS is not a SEBI-registered Investment Adviser (RIA) or Research Analyst (RA), and does **not** constitute certified tax or investment advice under the Income Tax Act, 1961. Always reconcile outputs against official RTA (CAMS/KFintech) statements, Form 26AS/AIS, and a qualified Chartered Accountant.

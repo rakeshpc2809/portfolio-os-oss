@@ -1,5 +1,7 @@
 use std::env;
-use std::path::PathBuf;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// Runtime configuration for the optional headless HTTP server.
 #[derive(Debug, Clone)]
@@ -8,6 +10,7 @@ pub struct ServerConfig {
     pub port: u16,
     pub sqlite_path: PathBuf,
     pub api_auth_token: Option<String>,
+    pub generated_token_path: Option<PathBuf>,
 }
 
 impl ServerConfig {
@@ -20,20 +23,113 @@ impl ServerConfig {
         let sqlite_path = env::var("SQLITE_PATH")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("./data/tax_ledger.db"));
-        let api_auth_token = env::var("API_AUTH_TOKEN")
+        let env_token = env::var("API_AUTH_TOKEN")
             .ok()
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
+
+        let (api_auth_token, generated_token_path) = match env_token {
+            Some(tok) => (Some(tok), None),
+            None => {
+                let token_path = sqlite_path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(".api_auth_token");
+                match load_or_create_token(&token_path) {
+                    Ok(tok) => (Some(tok), Some(token_path)),
+                    Err(e) => {
+                        eprintln!(
+                            "Failed to initialize API auth token at {}: {e}",
+                            token_path.display()
+                        );
+                        (None, None)
+                    }
+                }
+            }
+        };
 
         Self {
             host,
             port,
             sqlite_path,
             api_auth_token,
+            generated_token_path,
         }
     }
 
     pub fn bind_addr(&self) -> String {
-        format!("{}:{}", self.host, self.port)
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+fn load_or_create_token(path: &Path) -> Result<String, String> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        let trimmed = existing.trim().to_string();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut bytes = [0u8; 32];
+    let mut urandom = fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
+    urandom.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    let mut hex = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    fs::write(path, format!("{hex}\n")).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(hex)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipv6_bind_addr_is_bracketed() {
+        let cfg = ServerConfig {
+            host: "::1".to_string(),
+            port: 8080,
+            sqlite_path: PathBuf::from(":memory:"),
+            api_auth_token: Some("t".to_string()),
+            generated_token_path: None,
+        };
+        assert_eq!(cfg.bind_addr(), "[::1]:8080");
+    }
+
+    #[test]
+    fn ipv4_and_already_bracketed_ipv6_bind_addr() {
+        let v4 = ServerConfig {
+            host: "127.0.0.1".to_string(),
+            port: 9090,
+            sqlite_path: PathBuf::from(":memory:"),
+            api_auth_token: None,
+            generated_token_path: None,
+        };
+        assert_eq!(v4.bind_addr(), "127.0.0.1:9090");
+
+        let v6 = ServerConfig {
+            host: "[::1]".to_string(),
+            port: 9090,
+            sqlite_path: PathBuf::from(":memory:"),
+            api_auth_token: None,
+            generated_token_path: None,
+        };
+        assert_eq!(v6.bind_addr(), "[::1]:9090");
     }
 }

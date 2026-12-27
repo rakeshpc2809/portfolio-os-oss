@@ -108,10 +108,35 @@ export function isDesktopApp(): boolean {
   return getTauri() !== null;
 }
 
+const AUTH_TOKEN_KEY = 'API_AUTH_TOKEN';
+
+export function getAuthToken(): string {
+  if (typeof localStorage === 'undefined') return '';
+  return localStorage.getItem(AUTH_TOKEN_KEY) ?? '';
+}
+
+export function setAuthToken(token: string): void {
+  if (typeof localStorage === 'undefined') return;
+  const trimmed = token.trim();
+  if (trimmed) {
+    localStorage.setItem(AUTH_TOKEN_KEY, trimmed);
+  } else {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+  }
+}
+
 async function httpJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string>) ?? {})
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init
+    ...init,
+    headers
   });
   if (!res.ok) {
     const text = await res.text();
@@ -217,9 +242,40 @@ export interface FifoTaxSummary {
   open_lots: OpenTaxLot[];
   realized_ltcg_paise: number;
   realized_stcg_paise: number;
+  realized_dividend_paise: number;
+  unmapped_isins: string[];
   exemption_limit_paise: number;
   exemption_used_paise: number;
   exemption_remaining_paise: number;
+}
+
+export interface CasSchemeSummary {
+  folio_no: string;
+  isin: string;
+  scheme_name: string;
+  suggestion: {
+    bucket_id: string;
+    confidence: string;
+    reason: string;
+  };
+  transaction_count: number;
+}
+
+export interface ParsedCasText {
+  schemes: CasSchemeSummary[];
+  transactions: CsvImportPreview['new_rows'];
+  warnings: string[];
+}
+
+export async function parseCasPdf(
+  pdf_bytes: number[],
+  password: string
+): Promise<ParsedCasText> {
+  const tauri = getTauri();
+  if (!tauri) {
+    throw new Error('CAS PDF parsing is only available in the Tauri desktop app.');
+  }
+  return tauri.invoke<ParsedCasText>('parse_cas_pdf', { pdf_bytes, password });
 }
 
 export async function getFifoTaxSummary(as_of_date: string): Promise<FifoTaxSummary> {

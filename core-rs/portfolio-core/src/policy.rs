@@ -23,6 +23,7 @@ pub enum TaxCategory {
     GoldSilverFof,
     OverseasFof,
     Custom,
+    Unmapped,
 }
 
 /// Controls whether a bucket participates in target allocation drift math.

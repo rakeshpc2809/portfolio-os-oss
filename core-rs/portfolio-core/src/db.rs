@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -50,6 +51,7 @@ impl Db {
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
 
+            -- Drop cache rows in the old DD-Mon-YYYY format; NAVs are re-fetchable.
             CREATE TABLE IF NOT EXISTS app_settings (
                 key TEXT PRIMARY KEY,
                 value_json TEXT NOT NULL,
@@ -76,11 +78,36 @@ impl Db {
 
             CREATE TABLE IF NOT EXISTS nav_cache (
                 isin TEXT PRIMARY KEY,
-                nav_paise INTEGER NOT NULL,
+                nav_micros INTEGER NOT NULL,
                 nav_date TEXT NOT NULL,
                 fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
             );
             ",
+        )?;
+        // Migrate old nav_cache tables that only had `nav_paise` (NAVs are re-fetchable).
+        let has_nav_micros: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(nav_cache)")?;
+            let names: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .collect::<rusqlite::Result<_>>()?;
+            names.iter().any(|n| n == "nav_micros")
+        };
+        if !has_nav_micros {
+            conn.execute_batch(
+                "
+                DROP TABLE nav_cache;
+                CREATE TABLE nav_cache (
+                    isin TEXT PRIMARY KEY,
+                    nav_micros INTEGER NOT NULL,
+                    nav_date TEXT NOT NULL,
+                    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+                ",
+            )?;
+        }
+        conn.execute(
+            "DELETE FROM nav_cache WHERE nav_date NOT GLOB '????-??-??'",
+            [],
         )?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -106,7 +133,10 @@ impl Db {
             .optional()?;
 
         match raw {
-            Some(json) => Ok(serde_json::from_str(&json).ok()),
+            // Never fall back to defaults over unreadable user data: a later save would overwrite it.
+            Some(json) => serde_json::from_str(&json).map(Some).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+            }),
             None => Ok(None),
         }
     }
@@ -146,8 +176,9 @@ impl Db {
             .map_err(|e| e.to_string())
     }
 
-    /// Loads existing transaction fingerprints for idempotent CSV deduplication.
-    pub fn existing_tx_keys(&self) -> rusqlite::Result<HashSet<ParsedTx>> {
+    /// Loads existing transaction occurrence counts for multiset CSV deduplication
+    /// (preserves legitimate identical same-day SIP/buy rows while deduplicating re-imports).
+    pub fn existing_tx_counts(&self) -> rusqlite::Result<HashMap<ParsedTx, usize>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT folio_no, isin, tx_date, tx_type, units_micros, amount_paise FROM transactions",
@@ -163,11 +194,11 @@ impl Db {
             })
         })?;
 
-        let mut set = HashSet::new();
+        let mut counts = HashMap::new();
         for row in rows {
-            set.insert(row?);
+            *counts.entry(row?).or_insert(0) += 1;
         }
-        Ok(set)
+        Ok(counts)
     }
 
     /// Atomically commits a batch of new transactions under a single `import_batch_id`.
@@ -231,14 +262,14 @@ impl Db {
         for entry in entries {
             tx.execute(
                 "
-                INSERT INTO nav_cache (isin, nav_paise, nav_date, fetched_at)
+                INSERT INTO nav_cache (isin, nav_micros, nav_date, fetched_at)
                 VALUES (?1, ?2, ?3, datetime('now'))
                 ON CONFLICT(isin) DO UPDATE SET
-                    nav_paise = excluded.nav_paise,
+                    nav_micros = excluded.nav_micros,
                     nav_date = excluded.nav_date,
                     fetched_at = datetime('now')
                 ",
-                params![entry.isin, entry.nav_paise, entry.nav_date],
+                params![entry.isin, entry.nav_micros, entry.nav_date],
             )?;
         }
         tx.commit()?;
@@ -253,9 +284,11 @@ impl Db {
             .query_row("SELECT MAX(nav_date) FROM nav_cache", [], |r| r.get(0))
             .optional()?
             .flatten();
+        let today_iso = today_utc_iso();
+        let stale = count == 0 || crate::nav::is_nav_date_stale(latest_nav_date.as_deref(), &today_iso);
         Ok(NavCacheStatus {
             cached_count: count.max(0) as usize,
-            stale: count == 0,
+            stale,
             latest_nav_date,
         })
     }
@@ -278,11 +311,11 @@ impl Db {
         rows.collect()
     }
 
-    pub fn load_nav_map(&self) -> rusqlite::Result<std::collections::HashMap<String, i64>> {
+    pub fn load_nav_map(&self) -> rusqlite::Result<HashMap<String, i64>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare("SELECT isin, nav_paise FROM nav_cache")?;
+        let mut stmt = conn.prepare("SELECT isin, nav_micros FROM nav_cache")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
         for row in rows {
             let (isin, nav) = row?;
             map.insert(isin, nav);
@@ -308,4 +341,23 @@ impl Db {
         let _ = self.commit_tx_batch(batch_id, "test_csv", &[row], 0)?;
         Ok(())
     }
+}
+
+/// Converts current UTC epoch seconds to `YYYY-MM-DD` (Howard Hinnant's civil-from-days).
+fn today_utc_iso() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }

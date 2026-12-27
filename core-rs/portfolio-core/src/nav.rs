@@ -1,11 +1,21 @@
 use serde::{Deserialize, Serialize};
 
-/// Parsed mutual fund NAV entry stored in exact integer paise (zero float rounding).
+/// Parsed mutual fund NAV entry stored in exact integer micros (scale 10^6, preserves 4+ decimal AMFI NAVs).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NavEntry {
     pub isin: String,
-    pub nav_paise: i64,
+    pub nav_micros: i64,
     pub nav_date: String,
+}
+
+pub const NAV_STALE_DAYS: i64 = 3;
+
+/// Returns `true` when there is no cached NAV date or the latest date is older than `NAV_STALE_DAYS`.
+pub fn is_nav_date_stale(latest_nav_date: Option<&str>, today_iso: &str) -> bool {
+    let Some(latest) = latest_nav_date else {
+        return true;
+    };
+    crate::fifo::days_between_iso(latest, today_iso) > NAV_STALE_DAYS
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -66,6 +76,20 @@ pub fn parse_scaled_decimal(raw: &str, scale: u32) -> Option<i64> {
     Some(if neg { -combined } else { combined })
 }
 
+/// AMFI publishes `26-Dec-2026`; store ISO so `MAX(nav_date)` is chronological.
+fn to_iso_date(raw: &str) -> Option<String> {
+    if crate::csv_import::is_iso_date(raw) {
+        return Some(raw.to_string());
+    }
+    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut p = raw.split('-');
+    let day: u32 = p.next()?.parse().ok()?;
+    let mon = p.next()?;
+    let month = M.iter().position(|m| m.eq_ignore_ascii_case(mon))? + 1;
+    let iso = format!("{}-{month:02}-{day:02}", p.next()?);
+    crate::csv_import::is_iso_date(&iso).then_some(iso)
+}
+
 /// Parses AMFI India's `NAVAll.txt` semicolon-delimited feed.
 /// Format: `Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date`
 pub fn parse_amfi_nav_txt(body: &str) -> Vec<NavEntry> {
@@ -84,25 +108,28 @@ pub fn parse_amfi_nav_txt(body: &str) -> Vec<NavEntry> {
         let nav_str = cols[4].trim();
         let date_str = cols[5].trim();
 
-        let Some(nav_paise) = parse_scaled_decimal(nav_str, 2) else {
+        let Some(nav_micros) = parse_scaled_decimal(nav_str, 6) else {
             continue;
         };
-        if nav_paise <= 0 || date_str.is_empty() {
+        let Some(date_str) = to_iso_date(date_str) else {
+            continue;
+        };
+        if nav_micros <= 0 {
             continue;
         }
 
         if isin_primary.starts_with("INF") {
             out.push(NavEntry {
                 isin: isin_primary.to_string(),
-                nav_paise,
-                nav_date: date_str.to_string(),
+                nav_micros,
+                nav_date: date_str.clone(),
             });
         }
         if isin_reinv.starts_with("INF") && isin_reinv != isin_primary {
             out.push(NavEntry {
                 isin: isin_reinv.to_string(),
-                nav_paise,
-                nav_date: date_str.to_string(),
+                nav_micros,
+                nav_date: date_str.clone(),
             });
         }
     }

@@ -98,7 +98,7 @@ impl PortfolioCore {
     }
 
     pub fn preview_csv_import(&self, csv_text: &str) -> Result<CsvImportPreview, String> {
-        let existing = self.db.existing_tx_keys().map_err(|e| e.to_string())?;
+        let existing = self.db.existing_tx_counts().map_err(|e| e.to_string())?;
         let policy = self.get_policy()?;
         Ok(csv_import::preview_csv(csv_text, &existing, &policy))
     }
@@ -153,12 +153,19 @@ impl PortfolioCore {
         let txs = self.db.load_all_transactions().map_err(|e| e.to_string())?;
         let navs = self.db.load_nav_map().map_err(|e| e.to_string())?;
         let policy = self.get_policy()?;
+        let categories = policy
+            .buckets
+            .iter()
+            .flat_map(|b| &b.schemes)
+            .map(|s| (s.isin.clone(), s.tax_category))
+            .collect();
         fifo::compute_fifo_summary(
             &txs,
             &navs,
             policy.tax_jurisdiction,
             as_of_date,
             policy.triggers.harmful_loss_harvest_guard,
+            &categories,
         )
     }
 
@@ -304,7 +311,7 @@ bad;line;ignored
         let core = PortfolioCore::open_in_memory().unwrap();
         let status = core.ingest_amfi_nav_txt(sample).unwrap();
         assert_eq!(status.cached_count, 3);
-        assert_eq!(status.latest_nav_date.as_deref(), Some("26-Dec-2026"));
+        assert_eq!(status.latest_nav_date.as_deref(), Some("2026-12-26"));
         assert!(!status.stale);
     }
 
@@ -319,12 +326,13 @@ folio,isin,date,type,units,amount
 ";
         let preview = core.preview_csv_import(csv).unwrap();
         assert_eq!(preview.total_rows_read, 3);
-        assert_eq!(preview.new_rows.len(), 2);
-        assert_eq!(preview.duplicate_count, 1);
+        // Two identical same-day buys are both preserved as legitimate rows.
+        assert_eq!(preview.new_rows.len(), 3);
+        assert_eq!(preview.duplicate_count, 0);
         assert_eq!(preview.unmapped_isins.len(), 2);
 
         let committed = core.commit_csv_import(csv, "generic_csv").unwrap();
-        assert_eq!(committed.inserted_count, 2);
+        assert_eq!(committed.inserted_count, 3);
 
         // Re-importing same CSV yields 0 new rows and 3 duplicates.
         let preview2 = core.preview_csv_import(csv).unwrap();
@@ -333,12 +341,21 @@ folio,isin,date,type,units,amount
 
         // 1-click Undo removes the entire batch.
         let undone = core.undo_import_batch(&committed.batch_id).unwrap();
-        assert_eq!(undone.deleted_transactions, 2);
+        assert_eq!(undone.deleted_transactions, 3);
     }
 
     #[test]
     fn fifo_enforces_folio_isolation_and_section_112a_exemption() {
         let core = PortfolioCore::open_in_memory().unwrap();
+        let mut policy = PolicyConfig::preset_balanced();
+        policy.buckets[0].schemes.push(SchemeRule {
+            isin: "INF879O01027".to_string(),
+            name: "Parag Parikh Flexi Cap".to_string(),
+            weight_bps: 10_000,
+            tax_category: TaxCategory::EquityDomestic,
+            exit_load_days: 730,
+        });
+        core.save_policy(policy).unwrap();
         let csv = "\
 folio,isin,date,type,units,amount
 FOLIO_A,INF879O01027,2024-01-01,BUY,100.000000,10000.00
@@ -399,5 +416,104 @@ Nippon India Small Cap Fund - Direct Plan - Growth - ISIN: INF204K01K15
                 .suggested_bucket_id,
             "excluded_elss"
         );
+    }
+}
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+
+    fn core(rows: &str) -> PortfolioCore {
+        let c = PortfolioCore::open_in_memory().unwrap();
+        c.commit_csv_import(&format!("folio,isin,date,type,units,amount\n{rows}"), "t").unwrap();
+        c
+    }
+
+    #[test]
+    fn types_and_dates_are_not_guessed() {
+        let p = core("").preview_csv_import("isin,date,type,units,amount\n\
+INFA,2026-01-01,SIP Registered Purchase,1,100\nINFA,2026-01-02,Transferred In,1,100\n\
+INFA,05-01-2026,BUY,1,100\nINFA,2026-02-30,BUY,1,100\n").unwrap();
+        assert_eq!(p.new_rows.len(), 1);
+        assert_eq!(p.new_rows[0].tx_type, "BUY");
+        assert_eq!(p.warnings.len(), 3);
+    }
+
+    #[test]
+    fn exactly_twelve_months_is_short_term() {
+        let s = core("1,INFA,2025-01-01,BUY,10,1000\n1,INFA,2026-01-01,SELL,10,2000\n")
+            .get_fifo_tax_summary("2026-02-01").unwrap();
+        assert_eq!((s.realized_stcg_paise, s.realized_ltcg_paise), (100_000, 0));
+    }
+
+    #[test]
+    fn oversell_is_an_error() {
+        assert!(core("1,INFA,2026-04-02,SELL,10,2000\n").get_fifo_tax_summary("2026-05-01").is_err());
+    }
+
+    #[test]
+    fn latest_nav_date_is_chronological() {
+        let c = core("");
+        let s = c.ingest_amfi_nav_txt("1;INFA;-;X;1.00;31-Jan-2020\n2;INFB;-;Y;1.00;01-Dec-2026").unwrap();
+        assert_eq!(s.latest_nav_date.as_deref(), Some("2026-12-01"));
+    }
+
+    #[test]
+    fn huge_amounts_are_rejected_without_panicking() {
+        let v = models::BucketValuation {
+            bucket_id: "large_cap".into(),
+            name: "L".into(),
+            current_value_paise: i64::MAX,
+        };
+        assert!(core("").plan_fresh_inflow(&[v], 1).is_err());
+    }
+
+    #[test]
+    fn nav_preserves_four_decimals_without_truncation() {
+        let c = core("1,INF879O01027,2026-01-01,BUY,100,8000\n");
+        c.ingest_amfi_nav_txt("1;INF879O01027;-;Test;84.5678;26-Dec-2026")
+            .unwrap();
+        let s = c.get_fifo_tax_summary("2026-12-27").unwrap();
+        assert_eq!(s.open_lots[0].current_value_paise, Some(845_678));
+    }
+
+    #[test]
+    fn stale_flag_checks_nav_age() {
+        assert!(nav::is_nav_date_stale(None, "2026-12-27"));
+        assert!(nav::is_nav_date_stale(Some("2026-12-20"), "2026-12-27"));
+        assert!(!nav::is_nav_date_stale(Some("2026-12-26"), "2026-12-27"));
+    }
+
+    #[test]
+    fn non_equity_and_unmapped_do_not_get_112a_exemption_and_dividends_are_tracked() {
+        use policy::{SchemeRule, TaxCategory};
+        let c = PortfolioCore::open_in_memory().unwrap();
+        let mut p = PolicyConfig::preset_balanced();
+        p.buckets[3].schemes.push(SchemeRule {
+            isin: "INFDEBT00001".into(),
+            name: "Debt Fund".into(),
+            weight_bps: 10_000,
+            tax_category: TaxCategory::Debt50Aa,
+            exit_load_days: 0,
+        });
+        c.save_policy(p).unwrap();
+        c.commit_csv_import(
+            "folio,isin,date,type,units,amount\n\
+1,INFDEBT00001,2023-05-01,BUY,10,1000\n\
+1,INFDEBT00001,2026-06-01,SELL,10,2000\n\
+1,INFUNMAPPED1,2024-01-01,BUY,10,1000\n\
+1,INFUNMAPPED1,2026-06-01,SELL,10,2500\n\
+1,INFUNMAPPED1,2026-07-01,DIVIDEND,0,300\n",
+            "t",
+        )
+        .unwrap();
+        let s = c.get_fifo_tax_summary("2026-12-27").unwrap();
+        // Post-2023-04-01 debt is short-term (1000 gain).
+        assert_eq!(s.realized_stcg_paise, 100_000);
+        // Unmapped held >24m is LTCG (1500 gain), NOT eligible for Sec 112A exemption.
+        assert_eq!(s.realized_ltcg_paise, 150_000);
+        assert_eq!(s.exemption_used_paise, 0);
+        assert_eq!(s.unmapped_isins, vec!["INFUNMAPPED1".to_string()]);
+        assert_eq!(s.realized_dividend_paise, 30_000);
     }
 }

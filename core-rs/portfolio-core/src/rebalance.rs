@@ -43,6 +43,11 @@ pub fn plan_fresh_inflow(
 ) -> Result<RebalancePlan, String> {
     policy.validate()?;
     let inflow = inflow_paise.max(0);
+    // Bound the grand total once so every later i64 sum is safe.
+    valuations
+        .iter()
+        .try_fold(inflow, |acc, v| acc.checked_add(v.current_value_paise.max(0)))
+        .ok_or_else(|| "Amounts are too large to process.".to_string())?;
 
     let active_buckets: Vec<_> = policy
         .buckets

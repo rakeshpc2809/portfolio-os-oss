@@ -11,12 +11,15 @@
     commitCsvImport,
     undoImportBatch,
     getNavCacheStatus,
+    syncAmfiNavs,
+    parseCasPdf,
     isDesktopApp,
     type PolicyConfig,
     type RebalancePlan,
     type CsvImportPreview,
     type NavCacheStatus,
-    type BucketValuation
+    type BucketValuation,
+    type ParsedCasText
   } from '../desktop-api';
 
   interface Props {
@@ -24,7 +27,7 @@
     zenMode?: boolean;
   }
 
-  let { initialValuations = [], zenMode = false }: Props = $props();
+  let { initialValuations = [], zenMode = $bindable(false) }: Props = $props();
 
   let policy = $state<PolicyConfig | null>(null);
   let presets = $state<PolicyConfig[]>([]);
@@ -36,6 +39,11 @@
   let csvText = $state('');
   let csvPreview = $state<CsvImportPreview | null>(null);
   let lastBatchId = $state<string | null>(null);
+  let casFile = $state<File | null>(null);
+  let casPassword = $state('');
+  let casParsing = $state(false);
+  let casResult = $state<ParsedCasText | null>(null);
+  let syncingNavs = $state(false);
 
   const activeTargetSumBps = $derived(
     (policy?.buckets ?? [])
@@ -54,12 +62,6 @@
 
   function fmtPct(bps: number): string {
     return `${(bps / 100).toFixed(1)}%`;
-  }
-
-  function statusMarker(status: 'UNDERWEIGHT' | 'BALANCED' | 'OVERWEIGHT'): string {
-    if (status === 'UNDERWEIGHT') return '▼ Underweight';
-    if (status === 'OVERWEIGHT') return '▲ Overweight';
-    return '✓ Balanced';
   }
 
   async function refreshPlan() {
@@ -138,6 +140,41 @@
     }
   }
 
+  async function handleSyncNavs() {
+    syncingNavs = true;
+    errorMessage = null;
+    statusMessage = null;
+    try {
+      navStatus = await syncAmfiNavs();
+      statusMessage = `Synced ${navStatus.cached_count} AMFI NAV entries (latest: ${navStatus.latest_nav_date ?? 'unknown'}).`;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      syncingNavs = false;
+    }
+  }
+
+  async function handleParseCasPdf() {
+    if (!casFile) {
+      errorMessage = 'Please select a CAS PDF file first.';
+      return;
+    }
+    casParsing = true;
+    casResult = null;
+    errorMessage = null;
+    statusMessage = null;
+    try {
+      const bytes = Array.from(new Uint8Array(await casFile.arrayBuffer()));
+      casResult = await parseCasPdf(bytes, casPassword);
+      casPassword = '';
+      statusMessage = `Parsed ${casResult.schemes.length} schemes and ${casResult.transactions.length} transactions from CAS PDF.`;
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      casParsing = false;
+    }
+  }
+
   onMount(async () => {
     try {
       const [loadedPolicy, loadedPresets, loadedNav] = await Promise.all([
@@ -168,8 +205,8 @@
         {/if}
       </p>
     </div>
-    <button type="button" class="btn-secondary" onclick={() => (zenMode = !zenMode)}>
-      {zenMode ? 'Show Amounts' : 'Zen Blur'}
+    <button type="button" class="btn-secondary" disabled={syncingNavs} onclick={handleSyncNavs}>
+      {syncingNavs ? 'Syncing NAVs...' : 'Sync AMFI NAVs'}
     </button>
   </header>
 
@@ -325,6 +362,50 @@
       </p>
     {/if}
   </div>
+
+  <div class="card">
+    <h3>Import CAS PDF (CAMS / KFintech)</h3>
+    {#if isDesktopApp()}
+      <div class="cas-row">
+        <input
+          type="file"
+          accept="application/pdf,.pdf"
+          aria-label="Select CAS PDF file"
+          onchange={(e) => {
+            const input = e.currentTarget as HTMLInputElement;
+            casFile = input.files?.[0] ?? null;
+          }}
+        />
+        <input
+          type="password"
+          bind:value={casPassword}
+          placeholder="PDF password (e.g. PAN)"
+          aria-label="CAS PDF password"
+        />
+        <button
+          type="button"
+          class="btn-primary"
+          disabled={!casFile || casParsing}
+          onclick={handleParseCasPdf}
+        >
+          {casParsing ? 'Parsing...' : 'Parse CAS PDF'}
+        </button>
+      </div>
+      {#if casResult}
+        <p class="preview-summary">
+          Extracted {casResult.schemes.length} schemes · {casResult.transactions.length} transactions
+          {#if casResult.warnings.length > 0}
+            · {casResult.warnings.length} warnings
+          {/if}
+        </p>
+      {/if}
+    {:else}
+      <p class="preview-summary">
+        CAS PDF parsing runs in-process inside the Tauri desktop app so your PDF password never
+        leaves your machine. Use broker CSV import above when running in local HTTP mode.
+      </p>
+    {/if}
+  </div>
 </section>
 
 <style>
@@ -388,11 +469,13 @@
     gap: 0.6rem;
   }
   .save-bar,
-  .editor-row {
+  .editor-row,
+  .cas-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 0.75rem;
+    flex-wrap: wrap;
   }
   .preview-summary {
     font-size: 0.8rem;

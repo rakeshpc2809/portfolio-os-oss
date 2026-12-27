@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -61,21 +61,56 @@ fn find_col(headers: &[String], candidates: &[&str]) -> Option<usize> {
         .position(|h| candidates.iter().any(|c| h == c))
 }
 
-fn normalize_tx_type(raw: &str) -> String {
+/// Whole-word classification. Unknown types are rejected, never guessed.
+fn normalize_tx_type(raw: &str) -> Option<&'static str> {
     let upper = raw.trim().to_uppercase();
-    if upper.contains("SELL") || upper.contains("RED") || upper.contains("SWITCH OUT") {
-        "SELL".to_string()
-    } else if upper.contains("DIV") {
-        "DIVIDEND".to_string()
+    let words: Vec<&str> = upper
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let has = |k: &str| words.contains(&k);
+    if has("SWITCH") {
+        return if has("OUT") { Some("SELL") } else if has("IN") { Some("BUY") } else { None };
+    }
+    if has("SELL") || has("REDEMPTION") || has("REDEEM") || has("SWP") {
+        Some("SELL")
+    } else if has("REINVEST") || has("REINVESTMENT") {
+        Some("BUY")
+    } else if has("DIVIDEND") || has("IDCW") {
+        Some("DIVIDEND")
+    } else if has("BUY") || has("PURCHASE") || has("SIP") {
+        Some("BUY")
     } else {
-        "BUY".to_string()
+        None
     }
 }
 
+/// Strict `YYYY-MM-DD` with real calendar validation.
+pub(crate) fn is_iso_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10
+        || !b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+    {
+        return false;
+    }
+    let num = |r: std::ops::Range<usize>| s[r].parse::<u32>().unwrap_or(0);
+    let (y, m, d) = (num(0..4), num(5..7), num(8..10));
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let max = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(leap),
+        _ => return false,
+    };
+    (1..=max).contains(&d)
+}
+
 /// Builds a dry-run diff preview without mutating the database.
+/// Uses multiset counting so identical same-day SIP/buy rows in one CSV are preserved,
+/// while re-importing already-committed rows is still deduplicated.
 pub fn preview_csv(
     csv_text: &str,
-    existing_keys: &HashSet<ParsedTx>,
+    existing_counts: &HashMap<ParsedTx, usize>,
     policy: &PolicyConfig,
 ) -> CsvImportPreview {
     let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
@@ -127,7 +162,7 @@ pub fn preview_csv(
     let mut duplicate_count = 0;
     let mut unmapped_set = HashSet::new();
     let mut warnings = Vec::new();
-    let mut seen_in_file = HashSet::new();
+    let mut seen_in_file: HashMap<ParsedTx, usize> = HashMap::new();
 
     for (line_no, raw_line) in lines.enumerate() {
         total_rows_read += 1;
@@ -143,10 +178,20 @@ pub fn preview_csv(
 
         let isin = cols[isin_i].trim().to_uppercase();
         let tx_date = cols[date_i].trim().to_string();
-        let tx_type = type_idx
-            .and_then(|i| cols.get(i))
-            .map(|v| normalize_tx_type(v))
-            .unwrap_or_else(|| "BUY".to_string());
+        let raw_type = type_idx.and_then(|i| cols.get(i)).map(String::as_str);
+        let Some(tx_type) = raw_type.map_or(Some("BUY"), normalize_tx_type) else {
+            warnings.push(format!(
+                "Row {}: unrecognised transaction type '{}', skipped.",
+                line_no + 2,
+                raw_type.unwrap_or_default()
+            ));
+            continue;
+        };
+        let tx_type = tx_type.to_string();
+        if !is_iso_date(&tx_date) {
+            warnings.push(format!("Row {}: date '{}' is not YYYY-MM-DD, skipped.", line_no + 2, tx_date));
+            continue;
+        }
         let folio_no = folio_idx
             .and_then(|i| cols.get(i))
             .map(|v| v.trim().to_string())
@@ -179,7 +224,10 @@ pub fn preview_csv(
             amount_paise: amount_paise.abs(),
         };
 
-        if existing_keys.contains(&tx) || !seen_in_file.insert(tx.clone()) {
+        let occ = seen_in_file.entry(tx.clone()).or_insert(0);
+        *occ += 1;
+        let existing = existing_counts.get(&tx).copied().unwrap_or(0);
+        if *occ <= existing {
             duplicate_count += 1;
             continue;
         }

@@ -9,22 +9,22 @@ use portfolio_core::policy::PolicyConfig;
 use portfolio_core::rebalance::RebalancePlan;
 use tauri::{Manager, State};
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_health(core: State<'_, PortfolioCore>) -> HealthInfo {
     core.health(false)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_demo_summary(core: State<'_, PortfolioCore>) -> DemoSummary {
     core.demo_summary()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_fire_profile(core: State<'_, PortfolioCore>) -> Result<FireProfile, String> {
     core.get_fire_profile()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn save_fire_profile(
     core: State<'_, PortfolioCore>,
     profile: FireProfile,
@@ -32,12 +32,12 @@ fn save_fire_profile(
     core.save_fire_profile(profile)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_policy(core: State<'_, PortfolioCore>) -> Result<PolicyConfig, String> {
     core.get_policy()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn save_policy(
     core: State<'_, PortfolioCore>,
     policy: PolicyConfig,
@@ -45,12 +45,12 @@ fn save_policy(
     core.save_policy(policy)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_policy_presets(core: State<'_, PortfolioCore>) -> Vec<PolicyConfig> {
     core.get_policy_presets()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn plan_fresh_inflow(
     core: State<'_, PortfolioCore>,
     valuations: Vec<BucketValuation>,
@@ -59,7 +59,7 @@ fn plan_fresh_inflow(
     core.plan_fresh_inflow(&valuations, inflow_paise)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn preview_csv_import(
     core: State<'_, PortfolioCore>,
     csv_text: String,
@@ -67,7 +67,7 @@ fn preview_csv_import(
     core.preview_csv_import(&csv_text)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn commit_csv_import(
     core: State<'_, PortfolioCore>,
     csv_text: String,
@@ -76,7 +76,7 @@ fn commit_csv_import(
     core.commit_csv_import(&csv_text, &source)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn undo_import_batch(
     core: State<'_, PortfolioCore>,
     batch_id: String,
@@ -84,12 +84,12 @@ fn undo_import_batch(
     core.undo_import_batch(&batch_id)
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_nav_cache_status(core: State<'_, PortfolioCore>) -> Result<NavCacheStatus, String> {
     core.get_nav_cache_status()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn ingest_amfi_nav_txt(
     core: State<'_, PortfolioCore>,
     nav_txt: String,
@@ -97,12 +97,12 @@ fn ingest_amfi_nav_txt(
     core.ingest_amfi_nav_txt(&nav_txt)
 }
 
-#[tauri::command]
+#[tauri::command(async, rename_all = "snake_case")]
 fn sync_amfi_navs(core: State<'_, PortfolioCore>) -> Result<NavCacheStatus, String> {
     core.sync_amfi_navs()
 }
 
-#[tauri::command]
+#[tauri::command(rename_all = "snake_case")]
 fn get_fifo_tax_summary(
     core: State<'_, PortfolioCore>,
     as_of_date: String,
@@ -110,7 +110,7 @@ fn get_fifo_tax_summary(
     core.get_fifo_tax_summary(&as_of_date)
 }
 
-#[tauri::command]
+#[tauri::command(async, rename_all = "snake_case")]
 fn parse_cas_pdf(
     core: State<'_, PortfolioCore>,
     pdf_bytes: Vec<u8>,

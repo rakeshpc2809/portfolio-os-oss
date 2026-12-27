@@ -11,13 +11,26 @@ use crate::routes::AppState;
 async fn main() {
     let config = ServerConfig::from_env();
 
-    let is_loopback = matches!(config.host.as_str(), "127.0.0.1" | "localhost" | "::1");
-    if !is_loopback && config.api_auth_token.is_none() {
+    let normalized_host = config.host.trim_matches(|c| c == '[' || c == ']');
+    let is_loopback = matches!(normalized_host, "127.0.0.1" | "localhost" | "::1");
+    if config.api_auth_token.is_none() {
         eprintln!(
-            "Refusing to bind to non-loopback host '{}' without API_AUTH_TOKEN set.",
+            "Refusing to start '{}' without an API_AUTH_TOKEN (fail-closed).",
             config.host
         );
         std::process::exit(1);
+    }
+    if let Some(ref token_path) = config.generated_token_path {
+        eprintln!(
+            "API_AUTH_TOKEN not set; using auto-generated Bearer token at {} (mode 0600).",
+            token_path.display()
+        );
+    }
+    if !is_loopback {
+        eprintln!(
+            "Warning: binding to non-loopback host '{}' with Bearer auth enabled.",
+            config.host
+        );
     }
 
     let core = PortfolioCore::open(&config.sqlite_path).expect("failed to open SQLite database");

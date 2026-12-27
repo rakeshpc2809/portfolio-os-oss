@@ -3,13 +3,35 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use crate::csv_import::ParsedTx;
-use crate::policy::TaxJurisdiction;
+use crate::policy::{TaxCategory, TaxJurisdiction};
 
 /// Statutory Section 112A annual equity LTCG exemption in integer paise (₹1,25,000.00).
 pub const SECTION_112A_EXEMPTION_PAISE: i64 = 12_500_000;
 
-/// Days threshold for Indian domestic equity LTCG (365 days).
-pub const EQUITY_LTCG_DAYS: i64 = 365;
+/// Long-term holding-period rule by asset tax category (ISO string comparison, leap-safe).
+/// - `EquityDomestic`: held MORE than 12 calendar months (Section 112A).
+/// - `Debt50Aa` bought from `2023-04-01`: never long-term (taxed at slab rate).
+/// - `GoldSilverFof`, `OverseasFof`, `HybridMid`, `Custom`, `Unmapped`, pre-50AA debt:
+///   conservatively require MORE than 24 calendar months (never silently grant 12m equity LTCG).
+fn is_long_term(acquired: &str, sold: &str, category: TaxCategory) -> bool {
+    if category == TaxCategory::Debt50Aa && acquired >= "2023-04-01" {
+        return false;
+    }
+    let months_years: i64 = match category {
+        TaxCategory::EquityDomestic => 1,
+        TaxCategory::Debt50Aa
+        | TaxCategory::GoldSilverFof
+        | TaxCategory::OverseasFof
+        | TaxCategory::HybridMid
+        | TaxCategory::Custom
+        | TaxCategory::Unmapped => 2,
+    };
+    let Some((year, rest)) = acquired.split_once('-') else {
+        return false;
+    };
+    year.parse::<i64>()
+        .is_ok_and(|y| sold > format!("{:04}-{rest}", y + months_years).as_str())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OpenTaxLot {
@@ -32,6 +54,8 @@ pub struct FifoTaxSummary {
     pub open_lots: Vec<OpenTaxLot>,
     pub realized_ltcg_paise: i64,
     pub realized_stcg_paise: i64,
+    pub realized_dividend_paise: i64,
+    pub unmapped_isins: Vec<String>,
     pub exemption_limit_paise: i64,
     pub exemption_used_paise: i64,
     pub exemption_remaining_paise: i64,
@@ -61,7 +85,7 @@ fn days_from_civil(iso_date: &str) -> Option<i64> {
     Some(era * 146_097 + doe as i64 - 719_468)
 }
 
-fn days_between_iso(from: &str, to: &str) -> i64 {
+pub(crate) fn days_between_iso(from: &str, to: &str) -> i64 {
     match (days_from_civil(from), days_from_civil(to)) {
         (Some(a), Some(b)) => (b - a).max(0),
         _ => 0,
@@ -108,14 +132,19 @@ fn tx_type_sort_rank(tx_type: &str) -> u8 {
 /// Never mixes lots across different folios and sorts same-day `BUY` before `SELL`.
 pub fn compute_fifo_summary(
     transactions: &[ParsedTx],
-    nav_paise_by_isin: &HashMap<String, i64>,
+    nav_micros_by_isin: &HashMap<String, i64>,
     jurisdiction: TaxJurisdiction,
     as_of_date: &str,
     harmful_loss_harvest_guard: bool,
+    categories: &HashMap<String, TaxCategory>,
 ) -> Result<FifoTaxSummary, String> {
     let (fy_start, fy_end) = active_indian_fy_bounds(as_of_date)?;
 
-    let mut sorted: Vec<&ParsedTx> = transactions.iter().collect();
+    // Transactions dated after `as_of_date` have not happened yet.
+    let mut sorted: Vec<&ParsedTx> = transactions
+        .iter()
+        .filter(|t| t.tx_date.as_str() <= as_of_date)
+        .collect();
     sorted.sort_by(|a, b| {
         a.tx_date
             .cmp(&b.tx_date)
@@ -127,10 +156,22 @@ pub fn compute_fifo_summary(
     // Strict FIFO queue per (folio_no, isin).
     let mut queues: BTreeMap<(String, String), VecDeque<Lot>> = BTreeMap::new();
     let mut realized_ltcg_paise: i64 = 0;
+    let mut realized_112a_ltcg_paise: i64 = 0;
     let mut realized_stcg_paise: i64 = 0;
+    let mut realized_dividend_paise: i64 = 0;
+    let mut unmapped_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     for tx in sorted {
         let key = (tx.folio_no.clone(), tx.isin.clone());
+        let category = categories
+            .get(&tx.isin)
+            .copied()
+            .unwrap_or(TaxCategory::Unmapped);
+        if category == TaxCategory::Unmapped {
+            unmapped_set.insert(tx.isin.clone());
+        }
+        let in_active_fy = tx.tx_date.as_str() >= fy_start.as_str()
+            && tx.tx_date.as_str() <= fy_end.as_str();
         match tx.tx_type.as_str() {
             "BUY" => {
                 if tx.units_micros > 0 {
@@ -141,14 +182,19 @@ pub fn compute_fifo_summary(
                     });
                 }
             }
+            "DIVIDEND" => {
+                if in_active_fy && tx.amount_paise > 0 {
+                    realized_dividend_paise = realized_dividend_paise
+                        .checked_add(tx.amount_paise)
+                        .ok_or_else(|| "Dividend sum overflowed i64".to_string())?;
+                }
+            }
             "SELL" => {
                 let mut to_sell = tx.units_micros;
                 let total_sell_units = tx.units_micros;
                 if total_sell_units <= 0 {
                     continue;
                 }
-                let in_active_fy = tx.tx_date.as_str() >= fy_start.as_str()
-                    && tx.tx_date.as_str() <= fy_end.as_str();
                 let queue = queues.entry(key).or_default();
                 while to_sell > 0 {
                     let Some(front) = queue.front_mut() else {
@@ -160,13 +206,17 @@ pub fn compute_fifo_summary(
                     let proceeds_slice = ((tx.amount_paise as i128) * (take as i128)
                         / (total_sell_units as i128)) as i64;
                     let gain = proceeds_slice - cost_slice;
-                    let held = days_between_iso(&front.acquired_date, &tx.tx_date);
 
                     if in_active_fy {
-                        if held >= EQUITY_LTCG_DAYS {
+                        if is_long_term(&front.acquired_date, &tx.tx_date, category) {
                             realized_ltcg_paise = realized_ltcg_paise
                                 .checked_add(gain)
                                 .ok_or_else(|| "LTCG sum overflowed i64".to_string())?;
+                            if category == TaxCategory::EquityDomestic {
+                                realized_112a_ltcg_paise = realized_112a_ltcg_paise
+                                    .checked_add(gain)
+                                    .ok_or_else(|| "112A LTCG sum overflowed i64".to_string())?;
+                            }
                         } else {
                             realized_stcg_paise = realized_stcg_paise
                                 .checked_add(gain)
@@ -182,6 +232,12 @@ pub fn compute_fifo_summary(
                         queue.pop_front();
                     }
                 }
+                if to_sell > 0 {
+                    return Err(format!(
+                        "Sell exceeds holdings for {} (folio '{}') on {}. Import the full purchase history.",
+                        tx.isin, tx.folio_no, tx.tx_date
+                    ));
+                }
             }
             _ => {}
         }
@@ -189,7 +245,7 @@ pub fn compute_fifo_summary(
 
     let (exemption_limit, exemption_used, exemption_remaining) = match jurisdiction {
         TaxJurisdiction::In => {
-            let used = realized_ltcg_paise.max(0).min(SECTION_112A_EXEMPTION_PAISE);
+            let used = realized_112a_ltcg_paise.max(0).min(SECTION_112A_EXEMPTION_PAISE);
             (
                 SECTION_112A_EXEMPTION_PAISE,
                 used,
@@ -200,20 +256,24 @@ pub fn compute_fifo_summary(
     };
 
     let has_taxable_gains =
-        realized_stcg_paise > 0 || realized_ltcg_paise > SECTION_112A_EXEMPTION_PAISE;
+        realized_stcg_paise > 0 || realized_112a_ltcg_paise > SECTION_112A_EXEMPTION_PAISE;
 
     let mut open_lots = Vec::new();
     for ((folio_no, isin), queue) in queues {
-        let nav_opt = nav_paise_by_isin.get(&isin).copied();
+        let nav_opt = nav_micros_by_isin.get(&isin).copied();
+        let category = categories.get(&isin).copied().unwrap_or(TaxCategory::Unmapped);
         for lot in queue {
             let holding_days = days_between_iso(&lot.acquired_date, as_of_date);
-            let is_ltcg = holding_days >= EQUITY_LTCG_DAYS;
-            let current_value_paise =
-                nav_opt.map(|nav| ((lot.units_micros as i128) * (nav as i128) / 1_000_000) as i64);
+            let is_ltcg = is_long_term(&lot.acquired_date, as_of_date, category);
+            // units_micros (10^6) * nav_micros (10^6) / 10^10 = value in integer paise (10^2).
+            let current_value_paise = nav_opt
+                .map(|nav_micros| ((lot.units_micros as i128) * (nav_micros as i128) / 10_000_000_000) as i64);
             let unrealized_gain_paise = current_value_paise.map(|v| v - lot.cost_basis_paise);
 
             let harvest_eligible = match (jurisdiction, unrealized_gain_paise) {
-                (TaxJurisdiction::In, Some(gain)) if is_ltcg && gain > 0 => {
+                (TaxJurisdiction::In, Some(gain))
+                    if category == TaxCategory::EquityDomestic && is_ltcg && gain > 0 =>
+                {
                     exemption_remaining > 0 && gain <= exemption_remaining
                 }
                 (TaxJurisdiction::In, Some(gain)) if gain < 0 => {
@@ -243,6 +303,8 @@ pub fn compute_fifo_summary(
         open_lots,
         realized_ltcg_paise,
         realized_stcg_paise,
+        realized_dividend_paise,
+        unmapped_isins: unmapped_set.into_iter().collect(),
         exemption_limit_paise: exemption_limit,
         exemption_used_paise: exemption_used,
         exemption_remaining_paise: exemption_remaining,
