@@ -125,9 +125,10 @@ pub fn run() {
             let data_dir = app
                 .path()
                 .app_data_dir()
-                .expect("failed to resolve app data directory");
+                .map_err(|e| format!("failed to resolve app data directory: {e}"))?;
             let db_path = data_dir.join("tax_ledger.db");
-            let core = PortfolioCore::open(&db_path).expect("failed to open SQLite database");
+            let core = PortfolioCore::open(&db_path)
+                .map_err(|e| format!("failed to open SQLite database: {e}"))?;
             app.manage(core);
             Ok(())
         })

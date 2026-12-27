@@ -87,8 +87,16 @@ impl Db {
         })
     }
 
+    fn lock_conn(&self) -> rusqlite::Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| {
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                "sqlite mutex poisoned",
+            )))
+        })
+    }
+
     fn get_setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> rusqlite::Result<Option<T>> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = self.lock_conn()?;
         let raw: Option<String> = conn
             .query_row(
                 "SELECT value_json FROM app_settings WHERE key = ?1",
@@ -104,8 +112,9 @@ impl Db {
     }
 
     fn save_setting<T: serde::Serialize>(&self, key: &str, value: &T) -> rusqlite::Result<()> {
-        let json = serde_json::to_string(value).expect("setting must serialize to JSON");
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let json = serde_json::to_string(value)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        let conn = self.lock_conn()?;
         conn.execute(
             "
             INSERT INTO app_settings (key, value_json, updated_at)
@@ -139,7 +148,7 @@ impl Db {
 
     /// Loads existing transaction fingerprints for idempotent CSV deduplication.
     pub fn existing_tx_keys(&self) -> rusqlite::Result<HashSet<ParsedTx>> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT folio_no, isin, tx_date, tx_type, units_micros, amount_paise FROM transactions",
         )?;
@@ -169,7 +178,7 @@ impl Db {
         rows: &[ParsedTx],
         skipped_duplicates: usize,
     ) -> rusqlite::Result<CsvCommitResult> {
-        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO import_batches (batch_id, source) VALUES (?1, ?2)",
@@ -200,7 +209,7 @@ impl Db {
 
     /// Removes all transactions belonging to an import batch (1-click Undo Import).
     pub fn undo_import_batch(&self, batch_id: &str) -> rusqlite::Result<UndoImportResult> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = self.lock_conn()?;
         let deleted = conn.execute(
             "DELETE FROM transactions WHERE import_batch_id = ?1",
             params![batch_id],
@@ -217,7 +226,7 @@ impl Db {
 
     /// Upserts parsed AMFI NAV entries into the local SQLite cache.
     pub fn upsert_nav_entries(&self, entries: &[NavEntry]) -> rusqlite::Result<usize> {
-        let mut conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         for entry in entries {
             tx.execute(
@@ -237,7 +246,7 @@ impl Db {
     }
 
     pub fn get_nav_cache_status(&self) -> rusqlite::Result<NavCacheStatus> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = self.lock_conn()?;
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM nav_cache", [], |r| r.get(0))?;
         let latest_nav_date: Option<String> = conn
@@ -252,7 +261,7 @@ impl Db {
     }
 
     pub fn load_all_transactions(&self) -> rusqlite::Result<Vec<ParsedTx>> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT folio_no, isin, tx_date, tx_type, units_micros, amount_paise FROM transactions ORDER BY tx_date ASC, id ASC",
         )?;
@@ -270,7 +279,7 @@ impl Db {
     }
 
     pub fn load_nav_map(&self) -> rusqlite::Result<std::collections::HashMap<String, i64>> {
-        let conn = self.conn.lock().expect("sqlite mutex poisoned");
+        let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT isin, nav_paise FROM nav_cache")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         let mut map = std::collections::HashMap::new();

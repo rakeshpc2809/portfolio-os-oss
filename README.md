@@ -4,41 +4,28 @@ A local-first, low-memory personal portfolio rebalancer and Indian tax-lot (FIFO
 
 - **Rebalance-first:** Know in seconds which bucket is underweight and where your next investment should go.
 - **Zero-file configuration:** Configure buckets, drift bands, minimum trade amounts, and goals inside the app (saved in local SQLite — no YAML editing required).
-- **Offline-first & private:** Your financial data stays strictly on your machine. No cloud account, no ads, no telemetry.
-- **Built-in AMFI NAV sync:** Fetches India's public daily `NAVAll.txt` directly in Rust with zero API keys and zero Python required.
-- **Desktop app or local web:** Runs as a native **Tauri v2** desktop app (calling `portfolio-core` in-process over IPC) or via an optional `127.0.0.1` HTTP server.
+- **Offline-first & private:** Your financial data stays strictly on your machine with zero cloud accounts, ads, or telemetry.
+- **Built-in AMFI NAV sync:** Fetches India's public daily `NAVAll.txt` directly in Rust (`ureq` + `rustls`) with zero API keys and zero Python required.
+- **Pure-Rust CAS PDF & CSV import:** Supports password-protected CAMS/KFintech CAS PDF parsing (`lopdf`, zeroized passwords, strict size/page caps) and broker CSV dry-run diff previews with 1-click undo.
+- **Desktop app or optional local HTTP:** Runs as a native **Tauri v2** desktop app (calling `portfolio-core` in-process over IPC) or via an optional `127.0.0.1` HTTP server with Bearer auth + DNS rebinding protection.
 
-> **Disclaimer:** Portfolio OS is for personal tracking and educational use only. It does **not** constitute certified tax or investment advice. Always verify tax filings with a qualified Chartered Accountant or official tax portals.
+> **Disclaimer:** Portfolio OS is not a SEBI-registered Investment Adviser (RIA) or Research Analyst (RA), and does **not** constitute certified tax or investment advice under the Income Tax Act, 1961. Always reconcile outputs against official RTA (CAMS/KFintech) statements, Form 26AS/AIS, and a qualified Chartered Accountant.
 
 ---
 
 ## Architecture
 
 ```text
-portfolio-os/
+portfolio-os-oss/
 ├── core-rs/
-│   ├── portfolio-core/     # Pure Rust library: SQLite, Policy, Rebalancer, CSV Import, AMFI NAV, FIFO Tax
-│   └── portfolio-server/   # Optional localhost HTTP wrapper (127.0.0.1) for headless/companion use
-├── src-tauri/              # Tauri v2 native desktop shell (in-process IPC to portfolio-core)
-├── web/                    # Svelte 5 UI (Setup & Planner, Zen Blur Mode, Rebalance, Tax & Lots)
-├── core-node/              # Legacy Java 21 / Spring Boot reference (being replaced by core-rs)
-├── quant-sidecar/          # Optional Python CLI for CAMS/KFintech CAS PDF parsing
-├── portfolio-android/      # Optional Kotlin / Jetpack Compose companion app
+│   ├── portfolio-core/     # Pure Rust library: SQLite, Policy, Rebalancer, CSV/CAS Import, AMFI NAV, FIFO Tax
+│   └── portfolio-server/   # Optional localhost HTTP wrapper (127.0.0.1, Bearer auth + Host guard)
+├── src-tauri/              # Tauri v2 native desktop shell (strict CSP, in-process IPC to portfolio-core)
+├── web/                    # Svelte 5 UI (Dashboard Charts, Rebalance Waterfall, Setup & Planner, Zen Blur)
 ├── config/                 # Sample YAML templates (*.example.yaml) & public holiday calendar
-├── systemd/                # Optional Linux systemd user unit templates (%h-relative)
+├── scripts/                # Optional utility scripts
 └── docs/                   # Architecture & open-source roadmap
 ```
-
----
-
-## Key Features
-
-- **Configurable Policy Engine:** Choose a preset (*Balanced*, *Two-Fund*, *Conservative*) or customize your own buckets, target weights (validated to `100.0%` using exact integer basis points), and drift bands (`±5%`).
-- **Role-Aware Buckets:** Separate `ACTIVE` target buckets from `LEGACY_PHASE_OUT` and `EXCLUDED` funds so old holdings or lock-ins never distort your rebalance math.
-- **Interactive What-If Planner:** Drag the investment slider (or pick `₹10k` / `₹25k` / `₹50k` / `₹1L`) to preview *Before* vs. *After* allocation bars before investing.
-- **Zero-Python CSV Import:** Paste or import broker CSVs with a dry-run diff preview (New rows, Duplicates skipped, Unmapped ISINs) and **1-click Undo Last Import**.
-- **Strict FIFO Tax Estimator:** Section 45(2A) lot tracking keyed strictly by `(folio_no, isin)` with Indian Section 112A annual LTCG exemption tracking (set `tax_jurisdiction: "NONE"` for non-Indian portfolios).
-- **Zen Blur Mode:** Mask all currency figures with one click while keeping percentages and drift bars visible.
 
 ---
 
@@ -55,11 +42,10 @@ cd core-rs
 cargo test --workspace
 ```
 
-### 2. Build & Check Web UI
+### 2. Build Web UI
 ```bash
 cd web
-npm install
-npm run check
+npm ci
 npm run build
 ```
 
@@ -75,12 +61,10 @@ cd core-rs
 cargo run -p portfolio-server
 ```
 
-*(Optional configuration overrides live in `.env.example` — copy to `.env` only if you want custom paths or ports.)*
-
 ---
 
 ## Contributing & Security
 
-- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 - Report security or privacy issues privately following [SECURITY.md](SECURITY.md).
 - Licensed under the [MIT License](LICENSE).
