@@ -395,72 +395,6 @@ pub fn parse_cas_text(text: &str) -> ParsedCasText {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_wrapped_multiline_cas_rows_and_ignores_stamp_duty() {
-        let cas = "\
-Folio No : 12345678 / 90
-Parag Parikh Flexi Cap - Direct Growth - ISIN:INF879O01027
-15-Jan-2026
-Purchase - SIP
-10,000.00
-120.500
-82.9875
-120.500
-15-Jan-2026
-*** Stamp Duty ***
-0.50
-20-Feb-2026
-Redemption
-(5,000.00)
-(60.000)
-83.3333
-60.500
-";
-        let parsed = parse_cas_text(cas);
-        assert_eq!(parsed.schemes.len(), 1);
-        assert_eq!(parsed.transactions.len(), 2);
-        assert_eq!(parsed.transactions[0].tx_type, "BUY");
-        assert_eq!(parsed.transactions[0].amount_paise, 1_000_000);
-        assert_eq!(parsed.transactions[0].units_micros, 120_500_000);
-        assert_eq!(parsed.transactions[1].tx_type, "SELL");
-        assert_eq!(parsed.transactions[1].amount_paise, 500_000);
-        assert_eq!(parsed.transactions[1].units_micros, 60_000_000);
-    }
-
-    #[test]
-    fn negative_parenthesized_units_and_switchout_classify_as_sell() {
-        let cas = "\
-Folio No: 11112222
-Nippon India Consumption Fund - ISIN: INF204K01001
-01-Jan-2026 Purchase 10,000.00 100.000 100.0000 100.000
-15-Feb-2026 SwitchOut to Small Cap (10,500.00) (100.000) 105.0000 0.000
-";
-        let parsed = parse_cas_text(cas);
-        assert_eq!(parsed.transactions.len(), 2);
-        assert_eq!(parsed.transactions[0].tx_type, "BUY");
-        assert_eq!(parsed.transactions[1].tx_type, "SELL");
-        assert_eq!(parsed.transactions[1].units_micros, 100_000_000);
-    }
-
-    #[test]
-    fn dividend_reinvestment_maps_to_buy_not_dividend() {
-        let cas = "\
-Folio No: 11112222
-Test Fund - ISIN: INF204K01001
-01-Jan-2026 IDCW Reinvestment 1,000.00 10.000 100.0000 10.000
-15-Feb-2026 Dividend Payout 500.00 0.000 100.0000 10.000
-";
-        let parsed = parse_cas_text(cas);
-        assert_eq!(parsed.transactions.len(), 2);
-        assert_eq!(parsed.transactions[0].tx_type, "BUY");
-        assert_eq!(parsed.transactions[1].tx_type, "DIVIDEND");
-    }
-}
-
 /// Hard safety caps to prevent PDF decompression bombs / OOM crashes.
 pub const MAX_PDF_BYTES: usize = 15 * 1024 * 1024; // 15 MB
 pub const MAX_PDF_PAGES: usize = 200;
@@ -598,4 +532,70 @@ pub fn parse_cas_pdf_bytes(pdf_bytes: &[u8], password: &str) -> Result<ParsedCas
         ));
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_wrapped_multiline_cas_rows_and_ignores_stamp_duty() {
+        let cas = "\
+Folio No : 12345678 / 90
+Parag Parikh Flexi Cap - Direct Growth - ISIN:INF879O01027
+15-Jan-2026
+Purchase - SIP
+10,000.00
+120.500
+82.9875
+120.500
+15-Jan-2026
+*** Stamp Duty ***
+0.50
+20-Feb-2026
+Redemption
+(5,000.00)
+(60.000)
+83.3333
+60.500
+";
+        let parsed = parse_cas_text(cas);
+        assert_eq!(parsed.schemes.len(), 1);
+        assert_eq!(parsed.transactions.len(), 2);
+        assert_eq!(parsed.transactions[0].tx_type, "BUY");
+        assert_eq!(parsed.transactions[0].amount_paise, 1_000_000);
+        assert_eq!(parsed.transactions[0].units_micros, 120_500_000);
+        assert_eq!(parsed.transactions[1].tx_type, "SELL");
+        assert_eq!(parsed.transactions[1].amount_paise, 500_000);
+        assert_eq!(parsed.transactions[1].units_micros, 60_000_000);
+    }
+
+    #[test]
+    fn negative_parenthesized_units_and_switchout_classify_as_sell() {
+        let cas = "\
+Folio No: 11112222
+Nippon India Consumption Fund - ISIN: INF204K01001
+01-Jan-2026 Purchase 10,000.00 100.000 100.0000 100.000
+15-Feb-2026 SwitchOut to Small Cap (10,500.00) (100.000) 105.0000 0.000
+";
+        let parsed = parse_cas_text(cas);
+        assert_eq!(parsed.transactions.len(), 2);
+        assert_eq!(parsed.transactions[0].tx_type, "BUY");
+        assert_eq!(parsed.transactions[1].tx_type, "SELL");
+        assert_eq!(parsed.transactions[1].units_micros, 100_000_000);
+    }
+
+    #[test]
+    fn dividend_reinvestment_maps_to_buy_not_dividend() {
+        let cas = "\
+Folio No: 11112222
+Test Fund - ISIN: INF204K01001
+01-Jan-2026 IDCW Reinvestment 1,000.00 10.000 100.0000 10.000
+15-Feb-2026 Dividend Payout 500.00 0.000 100.0000 10.000
+";
+        let parsed = parse_cas_text(cas);
+        assert_eq!(parsed.transactions.len(), 2);
+        assert_eq!(parsed.transactions[0].tx_type, "BUY");
+        assert_eq!(parsed.transactions[1].tx_type, "DIVIDEND");
+    }
 }

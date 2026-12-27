@@ -338,7 +338,7 @@ pub fn compute_fifo_summary(
 
     let (exemption_limit, exemption_used, exemption_remaining) = match jurisdiction {
         TaxJurisdiction::In => {
-            let used = realized_112a_ltcg_paise.max(0).min(SECTION_112A_EXEMPTION_PAISE);
+            let used = realized_112a_ltcg_paise.clamp(0, SECTION_112A_EXEMPTION_PAISE);
             (
                 SECTION_112A_EXEMPTION_PAISE,
                 used,
