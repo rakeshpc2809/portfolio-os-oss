@@ -99,10 +99,9 @@ fn extract_folio(line: &str) -> Option<String> {
     let after = if let Some(idx) = lower.find("folio no") {
         let rest = &line[idx + "folio no".len()..];
         rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ':' || c == '.')
-    } else if let Some(idx) = lower.find("folio:") {
-        line[idx + "folio:".len()..].trim()
     } else {
-        return None;
+        let idx = lower.find("folio:")?;
+        line[idx + "folio:".len()..].trim()
     };
     // Keep folio sub-account suffix without spaces (e.g. "12345678 / 90" -> "12345678/90")
     // so dedup matches broker CSV exports that keep "/90".
