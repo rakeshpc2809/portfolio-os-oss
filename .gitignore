@@ -51,6 +51,7 @@ dist/
 
 # Databases & local data files
 /data/
+core-rs/data/
 core-node/data/
 quant-sidecar/data/
 core-node/src/main/resources/data/*
