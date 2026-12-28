@@ -15,16 +15,16 @@ A local-first, low-memory personal portfolio rebalancer and Indian tax-lot (FIFO
 
 ## Screenshots
 
-<!-- TODO: Drop 3 Zen-Blur PNG captures into docs/screenshots/ before tagging v0.1.4 -->
-- **Overview & Rebalance Plan:** `docs/screenshots/overview.png` *(pending capture)*
-- **Trim Waterfall & Deficit Router:** `docs/screenshots/rebalance-waterfall.png` *(pending capture)*
-- **FIFO Tax Lots & Section 112A Tracker:** `docs/screenshots/tax-lots.png` *(pending capture)*
+All screenshots use synthetic demo data with **Zen Blur** enabled.
 
-<!--
+### Overview & Fund Performance
 ![Portfolio OS Overview](docs/screenshots/overview.png)
+
+### Rebalance Waterfall & v3.0 Decision Flow
 ![Portfolio OS Rebalance Waterfall](docs/screenshots/rebalance-waterfall.png)
+
+### FIFO Tax Lots & Section 112A Tracker
 ![Portfolio OS Tax Lots](docs/screenshots/tax-lots.png)
--->
 
 ---
 
