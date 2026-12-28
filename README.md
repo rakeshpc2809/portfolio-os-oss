@@ -13,18 +13,34 @@ A local-first, low-memory personal portfolio rebalancer and Indian tax-lot (FIFO
 
 ---
 
+## Screenshots
+
+<!-- TODO: Drop 3 Zen-Blur PNG captures into docs/screenshots/ before tagging v0.1.4 -->
+- **Overview & Rebalance Plan:** `docs/screenshots/overview.png` *(pending capture)*
+- **Trim Waterfall & Deficit Router:** `docs/screenshots/rebalance-waterfall.png` *(pending capture)*
+- **FIFO Tax Lots & Section 112A Tracker:** `docs/screenshots/tax-lots.png` *(pending capture)*
+
+<!--
+![Portfolio OS Overview](docs/screenshots/overview.png)
+![Portfolio OS Rebalance Waterfall](docs/screenshots/rebalance-waterfall.png)
+![Portfolio OS Tax Lots](docs/screenshots/tax-lots.png)
+-->
+
+---
+
 ## Architecture
 
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [CONVENTIONS.md](CONVENTIONS.md) for full details and domain invariants.
+
 ```text
-portfolio-os-oss/
+portfolio-os/
 ├── core-rs/
 │   ├── portfolio-core/     # Pure Rust library: SQLite, Policy, Rebalancer, CSV/CAS Import, AMFI NAV, FIFO Tax
 │   └── portfolio-server/   # Optional localhost HTTP wrapper (127.0.0.1, Bearer auth + Host guard)
 ├── src-tauri/              # Tauri v2 native desktop shell (strict CSP, in-process IPC to portfolio-core)
-├── web/                    # Svelte 5 UI (Dashboard Charts, Rebalance Waterfall, Setup & Planner, Zen Blur)
-├── config/                 # Sample YAML templates (*.example.yaml) & public holiday calendar
-├── scripts/                # Optional utility scripts
-└── docs/                   # Architecture & open-source roadmap
+├── web/                    # Svelte 5 UI (4-tab workspace, Dashboard Charts, Rebalance Waterfall, Zen Blur)
+├── scripts/                # Version-parity checker & SQLite backup helper
+└── docs/                   # Architecture, optional reference configs (docs/examples/), screenshots
 ```
 
 ---
@@ -33,35 +49,48 @@ portfolio-os-oss/
 
 ### Prerequisites
 - **Rust** (stable, tested with `1.94+`)
-- **Node.js** (`20+`) and `npm`
-- **Linux only (for Tauri desktop build):** `webkit2gtk-4.1` dev libraries
+- **Node.js** (`22+`) and `npm`
+- **Linux only (for Tauri desktop build):** `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`
 
-### 1. Run Rust Core Tests
+### 1. Run All Checks (Version Parity, Rust Core, Tauri Shell, Web UI)
 ```bash
-cd core-rs
-cargo test --workspace
+just check
 ```
 
-### 2. Build Web UI
+Or run each layer individually:
+
 ```bash
-cd web
-npm ci
-npm run build
+# Rust core tests & clippy
+cd core-rs && cargo test --workspace --locked
+
+# Web UI install, type-check, tests, and build
+cd web && npm ci --ignore-scripts && npm run check && npm test && npm run build
+
+# Tauri v2 desktop shell check
+cd src-tauri && cargo check --locked
 ```
 
-### 3. Verify Tauri v2 Desktop App
+### 2. Run Desktop Dev / Build (from repo root)
+Using the pinned `@tauri-apps/cli` devDependency in `web/`:
 ```bash
-cd src-tauri
-cargo check
+npm --prefix web exec tauri -- dev
+npm --prefix web exec tauri -- build
 ```
 
-To run the optional headless HTTP server (`127.0.0.1:8080`):
+### 3. Run Optional Headless HTTP Server (`127.0.0.1:8080`)
 ```bash
 cd core-rs
 cargo run -p portfolio-server
 ```
 
 ---
+
+## Releases & Documentation
+
+- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.1.0`–`v0.1.4`).
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design and security boundaries.
+- [CONVENTIONS.md](CONVENTIONS.md) — Exact integer math, FIFO rules, and contributor invariants.
+- [docs/examples/](docs/examples/) — Optional reference YAML configs (Litestream, NSE holidays, sample SIP schedule).
 
 ## Contributing & Security
 
