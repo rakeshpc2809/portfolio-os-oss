@@ -597,4 +597,16 @@ Test Fund - ISIN: INF204K01001
         assert_eq!(parsed.transactions[0].tx_type, "BUY");
         assert_eq!(parsed.transactions[1].tx_type, "DIVIDEND");
     }
+
+    #[test]
+    fn preserves_folio_sub_account_suffix_normalized() {
+        let cas = "\
+Folio No : 12345678 / 90
+Test Fund - ISIN: INF204K01001
+01-Jan-2026 Purchase 1,000.00 10.000 100.0000 10.000
+";
+        let parsed = parse_cas_text(cas);
+        assert_eq!(parsed.schemes[0].folio_no, "12345678/90");
+        assert_eq!(parsed.transactions[0].folio_no, "12345678/90");
+    }
 }

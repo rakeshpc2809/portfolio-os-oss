@@ -70,6 +70,7 @@ jobs:
           npm ci --ignore-scripts
           npm audit --audit-level=high
           npm run check
+          npm test
           npm run build
 
   tauri-desktop:

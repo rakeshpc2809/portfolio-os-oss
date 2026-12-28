@@ -250,3 +250,107 @@ pub fn preview_csv(
         warnings,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::PolicyConfig;
+
+    #[test]
+    fn split_csv_line_handles_quotes_commas_whitespace_and_trailing_empty() {
+        let fields = split_csv_line(r#"  "Fund, Direct Growth" , INF879O01027 , 2026-01-15 , "#);
+        assert_eq!(fields, vec!["Fund, Direct Growth", "INF879O01027", "2026-01-15", ""]);
+    }
+
+    #[test]
+    fn missing_required_headers_returns_warning_and_zero_rows() {
+        let preview = preview_csv("name,foo,bar\nA,1,2\n", &HashMap::new(), &PolicyConfig::default());
+        assert_eq!(preview.total_rows_read, 0);
+        assert!(preview.new_rows.is_empty());
+        assert!(!preview.warnings.is_empty());
+    }
+
+    #[test]
+    fn resolves_header_aliases() {
+        let csv = "\
+folio_number,scheme_isin,trade_date,action,qty,amount_inr
+12345/67,INF879O01027,2026-01-15,SIP,10.500000,1000.00
+";
+        let preview = preview_csv(csv, &HashMap::new(), &PolicyConfig::default());
+        assert_eq!(preview.warnings.len(), 0);
+        assert_eq!(preview.new_rows.len(), 1);
+        assert_eq!(preview.new_rows[0].folio_no, "12345/67");
+        assert_eq!(preview.new_rows[0].isin, "INF879O01027");
+        assert_eq!(preview.new_rows[0].tx_date, "2026-01-15");
+        assert_eq!(preview.new_rows[0].tx_type, "BUY");
+        assert_eq!(preview.new_rows[0].units_micros, 10_500_000);
+        assert_eq!(preview.new_rows[0].amount_paise, 100_000);
+    }
+
+    #[test]
+    fn normalize_tx_type_whole_word_matrix() {
+        assert_eq!(normalize_tx_type("SIP"), Some("BUY"));
+        assert_eq!(normalize_tx_type("Purchase"), Some("BUY"));
+        assert_eq!(normalize_tx_type("Switch In"), Some("BUY"));
+        assert_eq!(normalize_tx_type("Switch Out"), Some("SELL"));
+        assert_eq!(normalize_tx_type("Redemption"), Some("SELL"));
+        assert_eq!(normalize_tx_type("SWP"), Some("SELL"));
+        assert_eq!(normalize_tx_type("Dividend"), Some("DIVIDEND"));
+        assert_eq!(normalize_tx_type("IDCW"), Some("DIVIDEND"));
+        assert_eq!(normalize_tx_type("Dividend Reinvestment"), Some("BUY"));
+        assert_eq!(normalize_tx_type("IDCW Reinvest"), Some("BUY"));
+        // Ambiguous / unknown strings must be rejected, never defaulted to BUY.
+        assert_eq!(normalize_tx_type("Switch"), None);
+        assert_eq!(normalize_tx_type("BUYBACK"), None);
+        assert_eq!(normalize_tx_type("Unknown"), None);
+    }
+
+    #[test]
+    fn is_iso_date_calendar_edge_cases() {
+        assert!(is_iso_date("2024-02-29")); // leap year
+        assert!(!is_iso_date("2025-02-29")); // non-leap year
+        assert!(!is_iso_date("2026-02-30"));
+        assert!(!is_iso_date("15-01-2026"));
+        assert!(!is_iso_date("2026-00-10"));
+        assert!(!is_iso_date("2026-13-01"));
+    }
+
+    #[test]
+    fn multiset_deduplication_preserves_same_day_sips_and_skips_reimports() {
+        let two_sips = "\
+folio,isin,date,type,units,amount
+F1,INF879O01027,2026-01-15,SIP,10.0,1000.00
+F1,INF879O01027,2026-01-15,SIP,10.0,1000.00
+";
+        let first = preview_csv(two_sips, &HashMap::new(), &PolicyConfig::default());
+        assert_eq!(first.new_rows.len(), 2);
+        assert_eq!(first.duplicate_count, 0);
+
+        let mut existing = HashMap::new();
+        existing.insert(first.new_rows[0].clone(), 2);
+
+        let reimport = preview_csv(two_sips, &existing, &PolicyConfig::default());
+        assert_eq!(reimport.new_rows.len(), 0);
+        assert_eq!(reimport.duplicate_count, 2);
+
+        let three_sips = format!("{two_sips}F1,INF879O01027,2026-01-15,SIP,10.0,1000.00\n");
+        let extra = preview_csv(&three_sips, &existing, &PolicyConfig::default());
+        assert_eq!(extra.new_rows.len(), 1);
+        assert_eq!(extra.duplicate_count, 2);
+    }
+
+    #[test]
+    fn malformed_and_negative_values_handled_safely() {
+        let csv = "\
+folio,isin,date,type,units,amount
+F1,INF879O01027,2026-01-15,SELL,-5.25,-500.50
+F1,INF879O01027,2026-01-16,BUY,bad,100.00
+F1,INF879O01027,2026-01-17,BUY,1.0,oops
+";
+        let preview = preview_csv(csv, &HashMap::new(), &PolicyConfig::default());
+        assert_eq!(preview.new_rows.len(), 1);
+        assert_eq!(preview.new_rows[0].units_micros, 5_250_000);
+        assert_eq!(preview.new_rows[0].amount_paise, 50_050);
+        assert_eq!(preview.warnings.len(), 2);
+    }
+}

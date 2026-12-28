@@ -185,3 +185,58 @@ pub fn fetch_amfi_nav_txt() -> Result<String, String> {
     }
     Err(last_err)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_scaled_decimal_handles_commas_signs_padding_and_overflow() {
+        assert_eq!(parse_scaled_decimal(" 1,234.5678 ", 6), Some(1_234_567_800));
+        assert_eq!(parse_scaled_decimal("+42.5", 2), Some(4_250));
+        assert_eq!(parse_scaled_decimal("-10.259", 2), Some(-1_025));
+        assert_eq!(parse_scaled_decimal(".5", 6), Some(500_000));
+        assert_eq!(parse_scaled_decimal("1.2.3", 2), None);
+        assert_eq!(parse_scaled_decimal("12a.34", 2), None);
+        assert_eq!(parse_scaled_decimal("", 2), None);
+        assert_eq!(parse_scaled_decimal("9999999999999999999", 6), None);
+    }
+
+    #[test]
+    fn parse_amfi_nav_txt_supports_6_col_8_col_dual_isin_and_filters_invalid() {
+        let sample = "\
+Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date
+119551;INF209K01157;INF209K01165;Legacy Dual Fund;123.4567;26-Dec-2026
+120001;INF879O01027;INF879O01027;Same ISIN Fund;Direct;Growth;82.9875;26-Dec-2026
+120002;-;-;No ISIN Fund;10.00;26-Dec-2026
+120003;INF111111111;-;Zero NAV;0.00;26-Dec-2026
+120004;INF222222222;-;Neg NAV;-5.00;26-Dec-2026
+120005;INF333333333;-;Bad Date;10.00;31-Feb-2026
+
+";
+        let entries = parse_amfi_nav_txt(sample);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].isin, "INF209K01157");
+        assert_eq!(entries[0].nav_micros, 123_456_700);
+        assert_eq!(entries[0].nav_date, "2026-12-26");
+        assert_eq!(entries[1].isin, "INF209K01165");
+        assert_eq!(entries[2].isin, "INF879O01027");
+        assert_eq!(entries[2].nav_micros, 82_987_500);
+    }
+
+    #[test]
+    fn to_iso_date_parses_amfi_and_rejects_invalid_calendar_dates() {
+        assert_eq!(to_iso_date("26-dec-2026").as_deref(), Some("2026-12-26"));
+        assert_eq!(to_iso_date("2026-12-26").as_deref(), Some("2026-12-26"));
+        assert_eq!(to_iso_date("31-Feb-2026"), None);
+        assert_eq!(to_iso_date("29-Feb-2025"), None);
+    }
+
+    #[test]
+    fn is_nav_date_stale_checks_threshold() {
+        assert!(is_nav_date_stale(None, "2026-12-28"));
+        assert!(!is_nav_date_stale(Some("2026-12-28"), "2026-12-28"));
+        assert!(!is_nav_date_stale(Some("2026-12-25"), "2026-12-28"));
+        assert!(is_nav_date_stale(Some("2026-12-24"), "2026-12-28"));
+    }
+}

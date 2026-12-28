@@ -442,3 +442,66 @@ pub fn compute_fifo_summary(
         xirr_bps,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_indian_fy_bounds_rejects_impossible_dates() {
+        assert!(active_indian_fy_bounds("2026-02-30").is_err());
+        assert!(active_indian_fy_bounds("2025-02-29").is_err());
+        assert_eq!(
+            active_indian_fy_bounds("2026-04-01").unwrap(),
+            ("2026-04-01".to_string(), "2027-03-31".to_string())
+        );
+    }
+
+    #[test]
+    fn realized_non_112a_ltcg_unlocks_loss_harvest_guard() {
+        let mut categories = HashMap::new();
+        categories.insert("INFGOLD00001".to_string(), TaxCategory::GoldSilverFof);
+        categories.insert("INFGOLD00002".to_string(), TaxCategory::GoldSilverFof);
+
+        let txs = vec![
+            ParsedTx {
+                folio_no: "F1".to_string(),
+                isin: "INFGOLD00001".to_string(),
+                tx_date: "2023-01-01".to_string(),
+                tx_type: "BUY".to_string(),
+                units_micros: 1_000_000,
+                amount_paise: 100_000,
+            },
+            ParsedTx {
+                folio_no: "F1".to_string(),
+                isin: "INFGOLD00001".to_string(),
+                tx_date: "2026-06-01".to_string(),
+                tx_type: "SELL".to_string(),
+                units_micros: 1_000_000,
+                amount_paise: 150_000,
+            },
+            ParsedTx {
+                folio_no: "F2".to_string(),
+                isin: "INFGOLD00002".to_string(),
+                tx_date: "2026-01-01".to_string(),
+                tx_type: "BUY".to_string(),
+                units_micros: 1_000_000,
+                amount_paise: 100_000,
+            },
+        ];
+        let mut navs = HashMap::new();
+        navs.insert("INFGOLD00002".to_string(), 80_000_000); // ₹80 vs ₹100 cost -> loss
+        let summary = compute_fifo_summary(
+            &txs,
+            &navs,
+            TaxJurisdiction::In,
+            "2026-12-28",
+            true,
+            &categories,
+        )
+        .unwrap();
+        assert_eq!(summary.realized_non_112a_ltcg_paise, 50_000);
+        assert_eq!(summary.open_lots.len(), 1);
+        assert!(summary.open_lots[0].harvest_eligible);
+    }
+}

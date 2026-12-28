@@ -7,8 +7,8 @@ set dotenv-load := true
 default:
     @just --list
 
-# Run all checks (version parity, Rust core, Tauri shell, web UI)
-check: check-versions test-core check-tauri check-web
+# Run all checks (version parity, Rust core, Tauri shell, web UI + tests)
+check: check-versions test-core check-tauri check-web test-web
 
 # Verify all package manifests share the same version
 check-versions:
@@ -42,6 +42,10 @@ install-web:
 # Type-check web UI
 check-web:
     cd web && npm run check
+
+# Run web UI unit tests (Vitest)
+test-web:
+    cd web && npm test
 
 # Build web UI
 build-web:

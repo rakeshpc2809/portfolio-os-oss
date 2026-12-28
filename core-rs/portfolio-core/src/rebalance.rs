@@ -1053,4 +1053,51 @@ mod tests {
         assert_eq!(total_units, 2_000_000);
         assert_eq!(wf.ltcg_exemption_consumed_paise, 12_500_000);
     }
+
+    #[test]
+    fn waterfall_jurisdiction_none_yields_zero_tax_drag() {
+        let mut policy = PolicyConfig {
+            tax_jurisdiction: TaxJurisdiction::None,
+            ..PolicyConfig::default()
+        };
+        policy.buckets[0].schemes.push(crate::policy::SchemeRule {
+            isin: "INF000000001".to_string(),
+            name: "Core Equity".to_string(),
+            weight_bps: 10_000,
+            tax_category: TaxCategory::EquityDomestic,
+            exit_load_days: 0,
+        });
+        let summary = FifoTaxSummary {
+            tax_jurisdiction: TaxJurisdiction::None,
+            as_of_date: "2026-12-28".to_string(),
+            open_lots: vec![crate::fifo::OpenTaxLot {
+                folio_no: "F1".to_string(),
+                isin: "INF000000001".to_string(),
+                acquired_date: "2024-01-01".to_string(),
+                units_micros: 10_000_000,
+                cost_basis_paise: 10_000_000,
+                current_value_paise: Some(20_000_000),
+                unrealized_gain_paise: Some(10_000_000),
+                holding_days: 1090,
+                is_ltcg: true,
+                harvest_eligible: false,
+            }],
+            realized_ltcg_paise: 0,
+            realized_non_112a_ltcg_paise: 0,
+            realized_stcg_paise: 0,
+            realized_dividend_paise: 0,
+            unmapped_isins: vec![],
+            missing_nav_isins: vec![],
+            exemption_limit_paise: 0,
+            exemption_used_paise: 0,
+            exemption_remaining_paise: 0,
+            total_invested_paise: 10_000_000,
+            total_current_value_paise: 20_000_000,
+            xirr_bps: None,
+        };
+        let wf = build_trim_waterfall_for_buckets(&policy, &summary, 5_000_000, true, true, None);
+        assert_eq!(wf.total_tax_drag_paise, 0);
+        assert_eq!(wf.ltcg_exemption_consumed_paise, 0);
+        assert!(wf.satisfied_amount_paise > 0);
+    }
 }
