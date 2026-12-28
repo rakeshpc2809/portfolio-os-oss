@@ -63,3 +63,6 @@ Desktop.ini
 repomix*.xml
 repomix*.md
 !repomix.config.json
+
+# Local agent rules & hooks (keep out of public repo)
+.agents/
