@@ -4,6 +4,7 @@
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V4 · weakest: V, financial terminal norms respected while discarding AI slop glows and emojis */
 @import url("./tokens.css");
 @import url("./base.css");
+@import url("./lib/styles/workspace.css");
 
 :root {
   /* Surfaces and Canvas (Console theme OKLCH ladder) */
