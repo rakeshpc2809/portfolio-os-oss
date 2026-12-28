@@ -6,8 +6,8 @@ Portfolio OS handles sensitive personal financial data locally. Security and pri
 
 | Version | Supported |
 | :--- | :--- |
-| 1.x (latest) | Yes |
-| < 1.0 (pre-release) | Best effort |
+| 0.1.x (latest) | Yes |
+| < 0.1 | Best effort / unsupported |
 
 ## Reporting a Vulnerability
 

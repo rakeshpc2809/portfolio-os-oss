@@ -7,8 +7,21 @@ set dotenv-load := true
 default:
     @just --list
 
-# Run all checks (Rust core, Tauri shell, web UI)
-check: test-core check-tauri check-web
+# Run all checks (version parity, Rust core, Tauri shell, web UI)
+check: check-versions test-core check-tauri check-web
+
+# Verify all package manifests share the same version
+check-versions:
+    ./scripts/check_versions.sh
+
+# Bump version across all manifests (usage: just bump 0.1.5)
+bump VERSION:
+    @set -euo pipefail; \
+    v="{{VERSION}}"; v="${v#v}"; \
+    sed -i 's/^version = "[^"]*"/version = "'"$v"'"/' core-rs/Cargo.toml src-tauri/Cargo.toml; \
+    sed -i 's/^portfolio-core = { version = "[^"]*"/portfolio-core = { version = "'"$v"'"/' core-rs/portfolio-server/Cargo.toml src-tauri/Cargo.toml; \
+    node -e "const fs=require('fs'); for (const p of ['src-tauri/tauri.conf.json','web/package.json']) { const j=JSON.parse(fs.readFileSync(p,'utf8')); j.version=process.argv[1]; fs.writeFileSync(p, JSON.stringify(j,null,2)+'\n'); }" "$v"; \
+    ./scripts/check_versions.sh "$v"
 
 # Run Rust core workspace tests
 test-core:
