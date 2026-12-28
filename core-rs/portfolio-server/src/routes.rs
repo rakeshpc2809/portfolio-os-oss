@@ -140,18 +140,19 @@ async fn security_guard(
         return Ok(next.run(req).await);
     }
 
-    if let Some(expected) = state.config.api_auth_token.as_deref() {
-        let provided = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::trim);
+    let Some(expected) = state.config.api_auth_token.as_deref() else {
+        return Err(StatusCode::UNAUTHORIZED);
+    };
+    let provided = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim);
 
-        match provided {
-            Some(tok) if ct_eq(tok.as_bytes(), expected.as_bytes()) => {}
-            _ => return Err(StatusCode::UNAUTHORIZED),
-        }
+    match provided {
+        Some(tok) if ct_eq(tok.as_bytes(), expected.as_bytes()) => {}
+        _ => return Err(StatusCode::UNAUTHORIZED),
     }
 
     Ok(next.run(req).await)
