@@ -34,20 +34,36 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let core = PortfolioCore::open(&config.sqlite_path).expect("failed to open SQLite database");
+    let core = match PortfolioCore::open(&config.sqlite_path) {
+        Ok(core) => core,
+        Err(e) => {
+            eprintln!(
+                "Failed to open SQLite database at {}: {e}",
+                config.sqlite_path.display()
+            );
+            std::process::exit(1);
+        }
+    };
     let bind_addr = config.bind_addr();
 
     let app = routes::router(AppState { config, core });
 
-    let listener = TcpListener::bind(&bind_addr)
-        .await
-        .expect("failed to bind TCP listener");
+    let listener = match TcpListener::bind(&bind_addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("Failed to bind TCP listener on {bind_addr}: {e}");
+            std::process::exit(1);
+        }
+    };
 
     println!("Portfolio OS (optional HTTP server) listening on http://{bind_addr}");
-    axum::serve(listener, app)
+    if let Err(e) = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .expect("server error");
+    {
+        eprintln!("Server error: {e}");
+        std::process::exit(1);
+    }
 }
 
 async fn shutdown_signal() {
