@@ -20,10 +20,9 @@
   }
 </script>
 
-<div class="app-shell">
+<div class="app-shell" data-quiet={zenMode ? 'true' : 'false'}>
   <header class="app-header">
     <div class="brand">
-      <span class="brand-dot" aria-hidden="true"></span>
       <h1>Portfolio OS</h1>
       <span class="mode-badge">{isDesktopApp() ? 'Desktop App' : 'Local Browser'}</span>
     </div>
@@ -41,7 +40,12 @@
           {getAuthToken() ? 'API Token' : 'Set API Token'}
         </button>
       {/if}
-      <button type="button" class="header-btn" onclick={() => (zenMode = !zenMode)}>
+      <button
+        type="button"
+        class="header-btn"
+        class:zen-active={zenMode}
+        onclick={() => (zenMode = !zenMode)}
+      >
         {zenMode ? 'Show Amounts' : 'Zen Blur'}
       </button>
     </div>
@@ -49,7 +53,7 @@
 
   {#if !isDesktopApp() && showTokenBar}
     <form
-      class="token-bar"
+      class="token-bar anim-rise"
       onsubmit={(e) => {
         e.preventDefault();
         saveToken();
@@ -81,102 +85,143 @@
 
 <style>
   .app-shell {
-    max-width: 1120px;
+    max-width: var(--container);
     margin: 0 auto;
-    padding: 1.25rem 1.5rem 2.5rem;
+    padding: 1.25rem var(--gutter) 2.5rem;
     display: flex;
     flex-direction: column;
     gap: 1.25rem;
   }
+
   .app-header {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 1rem;
     padding-bottom: 0.9rem;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    border-bottom: 1px solid var(--border-hair);
     flex-wrap: wrap;
   }
+
   .brand {
     display: flex;
     align-items: center;
     gap: 0.65rem;
   }
-  .brand-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 999px;
-    background: #73dac6;
-  }
+
   .brand h1 {
     margin: 0;
-    font-size: 1.25rem;
-    font-weight: 700;
-    letter-spacing: -0.01em;
+    font-size: 1.2rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
   }
+
   .mode-badge {
-    font-size: 0.72rem;
+    font-size: 0.7rem;
+    font-weight: 500;
     padding: 0.18rem 0.5rem;
-    border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    opacity: 0.8;
+    border-radius: var(--radius-xs);
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
   }
+
   .header-actions {
     display: flex;
     gap: 0.5rem;
     align-items: center;
   }
+
   .header-btn {
-    border-radius: 0.5rem;
-    padding: 0.4rem 0.75rem;
+    border-radius: var(--radius-sm);
+    padding: 0.4rem 0.78rem;
     cursor: pointer;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    background: transparent;
-    color: inherit;
-    font-size: 0.84rem;
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--ink-secondary);
+    font-size: 0.82rem;
+    font-weight: 500;
   }
+
+  @media (hover: hover) {
+    .header-btn:hover {
+      color: var(--ink-primary);
+      background: var(--bg-elevated);
+    }
+  }
+
+  .header-btn.zen-active {
+    background: var(--state-warn-soft);
+    border-color: color-mix(in oklch, var(--state-warn) 45%, transparent);
+    color: var(--state-warn);
+  }
+
   .header-btn.primary {
-    background: #73dac6;
-    color: #13141c;
-    border-color: #73dac6;
+    background: var(--state-action);
+    color: var(--bg-canvas);
+    border-color: var(--state-action);
     font-weight: 600;
   }
+
+  @media (hover: hover) {
+    .header-btn.primary:hover {
+      background: var(--accent-cyan-bright);
+      border-color: var(--accent-cyan-bright);
+      color: var(--bg-canvas);
+    }
+  }
+
   .token-bar {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
-    padding: 0.9rem 1.1rem;
-    border: 1px solid rgba(115, 218, 198, 0.4);
-    border-radius: 0.75rem;
-    background: rgba(115, 218, 198, 0.06);
+    gap: 0.7rem;
+    padding: 0.95rem 1.15rem;
+    border: 1px solid color-mix(in oklch, var(--state-action) 38%, transparent);
+    border-radius: var(--radius-md);
+    background: var(--state-action-soft);
     font-size: 0.85rem;
   }
+
   .token-copy {
     display: flex;
     flex-direction: column;
     gap: 0.2rem;
+    color: var(--ink-primary);
   }
+
   .token-copy span {
-    opacity: 0.85;
+    color: var(--ink-secondary);
   }
+
   .token-controls {
     display: flex;
     gap: 0.6rem;
     flex-wrap: wrap;
   }
+
   .token-controls input {
-    flex: 1;
-    min-width: 220px;
-    padding: 0.42rem 0.65rem;
-    border-radius: 0.45rem;
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    background: rgba(0, 0, 0, 0.25);
-    color: inherit;
-    font-family: monospace;
+    flex: 1 1 220px;
+    min-width: 0;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-input);
+    background: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-mono);
   }
+
   .app-main {
     display: flex;
     flex-direction: column;
     gap: 1rem;
+  }
+
+  @media (max-width: 640px) {
+    .app-shell {
+      padding: 1rem 1rem 2rem;
+    }
+    .token-controls .header-btn.primary {
+      width: 100%;
+    }
   }
 </style>

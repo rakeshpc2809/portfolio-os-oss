@@ -2,65 +2,129 @@
   color-scheme: dark;
 
   /* 1. Surface Elevation Ladder (Crisp Obsidian-Slate, zero glow) */
-  --bg-canvas:       oklch(13.5% 0.010 260);  /* #0B0D13 app canvas */
-  --bg-surface:      oklch(17.5% 0.011 260);  /* Primary cards */
-  --bg-elevated:     oklch(21.5% 0.012 260);  /* Nested rows, hover, popovers */
-  --bg-modal:        oklch(19.5% 0.012 260);  /* Drawers / bottom sheets */
-  --border-hair:     oklch(28.0% 0.012 260);  /* 1px structural hairline */
-  --border-strong:   oklch(38.0% 0.015 260);  /* Focus / active card edge */
+  --bg-canvas:        oklch(13.0% 0.010 260);
+  --bg-surface:       oklch(16.8% 0.011 260);
+  --bg-elevated:      oklch(20.8% 0.012 260);
+  --bg-modal:         oklch(18.5% 0.012 260);
+  --border-hair:      oklch(26.5% 0.012 260);
+  --border-strong:    oklch(37.0% 0.015 260);
+  --border-input:     oklch(50.5% 0.014 260); /* >= 3.03:1 on surface/elevated */
 
-  /* 2. Typography & Contrast (WCAG AAA on --bg-surface) */
-  --ink-primary:     oklch(95.0% 0.005 260);
-  --ink-secondary:   oklch(78.0% 0.010 260);
-  --ink-muted:       oklch(62.0% 0.012 260);
-  --font-ui:         "Host Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --font-mono:       "Atkinson Hyperlegible Mono", ui-monospace, monospace;
+  /* 2. Typography & Contrast (WCAG AA/AAA on all dark surfaces) */
+  --ink-primary:      oklch(95.0% 0.005 260);
+  --ink-secondary:    oklch(78.5% 0.010 260);
+  --ink-muted:        oklch(63.5% 0.012 260);
+  --ink-dim:          oklch(61.0% 0.012 260); /* >= 4.70:1 on all surfaces */
+  --font-ui:          "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono:        "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* 3. Bucket Identity Tokens (Colorblind-safe Okabe-Ito inspired) */
-  --bucket-core:      oklch(78% 0.11 225);   /* Cyan Frost — Core Anchor */
-  --bucket-satellite: oklch(72% 0.14 295);   /* Iris Violet — Factor Satellite */
-  --bucket-gold:      oklch(80% 0.14 82);    /* Warm Gold — Real Asset Hedge */
-  --bucket-liquid:    oklch(76% 0.13 162);   /* Mint Teal — Arbitrage Dry Powder */
-  --bucket-legacy:    oklch(68% 0.16 20);    /* Muted Rose — Wind-Down / Blacklist */
+  /* 3. Bucket Identity Tokens (Colorblind-safe, sRGB in-gamut, >= 23° from state hues) */
+  --bucket-core:      oklch(78.0% 0.105 240);
+  --bucket-satellite: oklch(72.0% 0.135 295);
+  --bucket-gold:      oklch(81.0% 0.135 86);
+  --bucket-liquid:    oklch(77.0% 0.115 174);
+  --bucket-legacy:    oklch(70.0% 0.120 355);
 
-  /* 4. Semantic Action & Tax States */
-  --state-ok:         oklch(76% 0.14 155);   /* In-band / Tax-Exempt / LTCG */
-  --state-ok-soft:    oklch(24% 0.04 155);
-  --state-action:     oklch(78% 0.12 225);   /* Buy / Deploy / Fresh Cash */
-  --state-action-soft:oklch(24% 0.04 225);
-  --state-warn:       oklch(80% 0.14 80);    /* Underweight / Cash Needed / STCG */
-  --state-warn-soft:  oklch(26% 0.05 80);
-  --state-danger:     oklch(70% 0.17 22);    /* Overweight Trim / Drawdown / Taxable Drag */
-  --state-danger-soft:oklch(25% 0.05 22);
+  /* 4. Semantic Action & Tax States (sRGB in-gamut, >= 23° from bucket hues) */
+  --state-ok:          oklch(76.0% 0.135 148);
+  --state-ok-soft:     oklch(22.0% 0.035 148);
+  --state-action:      oklch(78.0% 0.115 212);
+  --state-action-soft: oklch(22.0% 0.036 212);
+  --state-warn:        oklch(79.0% 0.145 62);
+  --state-warn-soft:   oklch(24.0% 0.042 62);
+  --state-danger:      oklch(70.0% 0.165 18);
+  --state-danger-soft: oklch(23.0% 0.045 18);
 
-  /* 5. Geometry & Motion */
+  /* 5. Geometry, Elevation & Motion */
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 10px;
   --radius-lg: 14px;
+  --radius-pill: 9999px;
+  --shadow-overlay: 0 20px 50px oklch(4% 0.01 260 / 0.65), 0 0 0 1px oklch(100% 0 0 / 0.06);
   --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-icon: cubic-bezier(0.2, 0, 0, 1);
+  --dur-micro: 120ms;
+  --dur-short: 200ms;
+  --dur-long: 340ms;
 
-  /* Legacy / Compatibility Aliases (preserved for existing views until Phase C/D) */
-  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
-  --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
-  --ease-out: var(--ease-snappy); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --color-error: var(--state-danger); --color-success: var(--state-ok);
-  --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
-  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
-  --color-paper: var(--bg-canvas); --color-paper-2: var(--bg-surface); --color-paper-3: oklch(11.5% 0.009 260);
-  --color-ink: var(--ink-primary); --color-ink-2: var(--ink-secondary); --color-muted: var(--ink-muted);
-  --color-rule: var(--border-hair); --color-rule-2: var(--border-strong);
-  --color-accent: var(--state-warn); --color-accent-ink: oklch(18% 0.04 75); --color-accent-soft: var(--state-warn-soft); --color-focus: var(--state-action);
-  --color-cool: var(--bucket-core); --color-cool-soft: var(--state-action-soft);
-  --color-ok: var(--state-ok); --color-ok-soft: var(--state-ok-soft); --color-bad: var(--state-danger); --color-bad-soft: var(--state-danger-soft);
-  --font-display: var(--font-ui); --font-body: var(--font-ui);
+  /* 6. Layout & Z-Index Scale */
+  --container: 1180px;
+  --gutter: 24px;
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
+
+  /* 7. Type Scale & Compatibility Aliases */
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.2rem;
+  --text-xl: 1.44rem;
+  --text-2xl: 1.728rem;
+  --text-3xl: 2.074rem;
+  --tracking-display: -0.025em;
+  --display-weight: 600;
+
+  --surface-void: oklch(11.0% 0.009 260);
+  --surface-base: var(--bg-canvas);
+  --surface-elevated: var(--bg-elevated);
+  --surface-card: var(--bg-surface);
+  --surface-card-hover: oklch(20.0% 0.012 260);
+
+  --border-hairline: var(--border-hair);
+  --border-subtle: var(--border-strong);
+  --border-highlight: var(--state-action);
+
+  --text-main: var(--ink-primary);
+  --text-secondary: var(--ink-secondary);
+  --text-muted: var(--ink-muted);
+  --text-dim: var(--ink-dim);
+
+  --accent-amber: var(--state-warn);
+  --accent-amber-bright: oklch(86.0% 0.092 62);
+  --accent-amber-bg: var(--state-warn-soft);
+  --accent-cyan: var(--state-action);
+  --accent-cyan-bright: oklch(84.0% 0.100 212);
+  --accent-cyan-bg: var(--state-action-soft);
+  --accent-emerald: var(--state-ok);
+  --accent-emerald-bright: oklch(82.0% 0.135 148);
+  --accent-emerald-bg: var(--state-ok-soft);
+  --accent-rose: var(--state-danger);
+  --accent-rose-bright: oklch(76.0% 0.130 18);
+  --accent-rose-bg: var(--state-danger-soft);
+  --accent-violet: var(--bucket-satellite);
+  --accent-violet-bright: oklch(80.0% 0.105 295);
+  --accent-violet-bg: oklch(24.0% 0.040 295);
+
+  /* Legacy alias safety */
+  --color-paper: var(--bg-canvas);
+  --color-paper-2: var(--bg-surface);
+  --color-paper-3: var(--surface-void);
+  --color-ink: var(--ink-primary);
+  --color-ink-2: var(--ink-secondary);
+  --color-muted: var(--ink-muted);
+  --color-rule: var(--border-hair);
+  --color-rule-2: var(--border-strong);
+  --color-focus: var(--state-action);
+  --color-ok: var(--state-ok);
+  --color-ok-soft: var(--state-ok-soft);
+  --color-bad: var(--state-danger);
+  --color-bad-soft: var(--state-danger-soft);
+  --color-accent: var(--state-warn);
+  --color-cool: var(--bucket-core);
+  --font-display: var(--font-ui);
+  --font-body: var(--font-ui);
   --font-outlier: var(--font-mono);
-  --radius-card: var(--radius-md); --radius-pill: var(--radius-sm); --rule-hair: 1px;
-  --shadow-card: none;
-  --tracking-display: -0.03em; --display-weight: 500;
+  --radius-card: var(--radius-md);
 }
 
-/* Global Quiet Mode Guard (prevents component-by-component leaks) */
+/* Global Quiet Mode Guard */
 [data-quiet="true"] [data-sensitive="currency"] {
   filter: blur(7px);
   user-select: none;

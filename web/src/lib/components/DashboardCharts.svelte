@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { BucketPlanRow } from '../desktop-api';
+  import SpotlightCard from './ui/SpotlightCard.svelte';
+  import CountUp from './ui/CountUp.svelte';
 
   interface Props {
     rows: BucketPlanRow[];
@@ -10,7 +12,14 @@
     zenMode?: boolean;
   }
 
-  const PALETTE = ['#7dcfff', '#9d7cd8', '#e0af68', '#73dac6', '#f7768e', '#7aa2f7'];
+  const PALETTE = [
+    'var(--bucket-core)',
+    'var(--bucket-satellite)',
+    'var(--bucket-gold)',
+    'var(--bucket-liquid)',
+    'var(--bucket-legacy)',
+    'var(--state-action)'
+  ];
 
   let {
     rows = [],
@@ -74,28 +83,36 @@
 </script>
 
 <div class="charts-stack" aria-label="Portfolio performance and allocation charts">
-  <!-- 4-KPI Real Performance Strip -->
+  <!-- 4-KPI Real Performance Strip (React-Bits SpotlightCard + CountUp) -->
   <div class="kpi-strip">
-    <div class="kpi-box kpi-emerald">
+    <SpotlightCard class="kpi-box kpi-emerald anim-rise">
       <span class="kpi-label">Current Value</span>
-      <strong class="kpi-big">{fmtMoney(totalPaise)}</strong>
-    </div>
-    <div class="kpi-box kpi-cyan">
+      <strong class="kpi-big">
+        <CountUp value={totalPaise} formatter={fmtMoney} instant={zenMode} />
+      </strong>
+    </SpotlightCard>
+    <SpotlightCard class="kpi-box kpi-cyan anim-rise anim-delay-1">
       <span class="kpi-label">Invested Capital</span>
-      <strong class="kpi-big muted">{hasRealCost ? fmtMoney(investedPaise) : '—'}</strong>
-    </div>
-    <div class="kpi-box" class:kpi-emerald={gainPaise >= 0} class:kpi-rose={gainPaise < 0}>
+      <strong class="kpi-big muted">
+        {#if hasRealCost}
+          <CountUp value={investedPaise} formatter={fmtMoney} instant={zenMode} />
+        {:else}
+          —
+        {/if}
+      </strong>
+    </SpotlightCard>
+    <SpotlightCard class="kpi-box anim-rise anim-delay-2 {gainPaise >= 0 ? 'kpi-emerald' : 'kpi-rose'}">
       <span class="kpi-label">Unrealized Gain</span>
       {#if gainPct !== null}
         <strong class="kpi-big" class:gain-text={gainPaise >= 0} class:loss-text={gainPaise < 0}>
-          {gainPaise >= 0 ? '+' : ''}{fmtMoney(gainPaise)}
+          {gainPaise >= 0 ? '+' : ''}<CountUp value={gainPaise} formatter={fmtMoney} instant={zenMode} />
           <span class="kpi-pct">({gainPaise >= 0 ? '+' : ''}{gainPct}%)</span>
         </strong>
       {:else}
         <strong class="kpi-big muted">—</strong>
       {/if}
-    </div>
-    <div class="kpi-box kpi-violet">
+    </SpotlightCard>
+    <SpotlightCard class="kpi-box kpi-violet anim-rise anim-delay-3">
       <span class="kpi-label">XIRR (Annualized)</span>
       <strong
         class="kpi-big"
@@ -104,7 +121,7 @@
       >
         {xirrText}
       </strong>
-    </div>
+    </SpotlightCard>
   </div>
 
   <div class="charts-grid">
@@ -214,34 +231,35 @@
     grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
     gap: 0.75rem;
   }
-  .kpi-box {
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 0.7rem;
-    padding: 0.8rem 0.95rem;
+  :global(.kpi-box) {
+    padding: 0.9rem 1rem;
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.3rem;
   }
-  .kpi-emerald {
-    border-left: 3px solid #73dac6;
+  :global(.kpi-emerald) {
+    border-left: 3px solid var(--state-ok) !important;
   }
-  .kpi-cyan {
-    border-left: 3px solid #7dcfff;
+  :global(.kpi-cyan) {
+    border-left: 3px solid var(--state-action) !important;
   }
-  .kpi-rose {
-    border-left: 3px solid #f7768e;
+  :global(.kpi-rose) {
+    border-left: 3px solid var(--state-danger) !important;
   }
-  .kpi-violet {
-    border-left: 3px solid #9d7cd8;
+  :global(.kpi-violet) {
+    border-left: 3px solid var(--bucket-satellite) !important;
   }
   .kpi-big {
-    font-size: 1.15rem;
+    font-family: var(--font-mono);
+    font-size: 1.18rem;
+    font-weight: 600;
     font-variant-numeric: tabular-nums;
+    color: var(--ink-primary);
   }
   .kpi-pct {
-    font-size: 0.82rem;
+    font-size: 0.8rem;
     font-weight: 600;
-    margin-left: 0.2rem;
+    margin-left: 0.25rem;
   }
   .charts-grid {
     display: grid;
@@ -249,9 +267,10 @@
     gap: 1rem;
   }
   .chart-card {
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-radius: 0.75rem;
-    padding: 1rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hair);
+    border-radius: var(--radius-md);
+    padding: 1.05rem;
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
@@ -265,31 +284,33 @@
   .chart-head h4 {
     margin: 0;
     font-size: 0.95rem;
+    color: var(--ink-primary);
   }
   .chart-sub {
     margin: 0.15rem 0 0;
     font-size: 0.78rem;
-    opacity: 0.74;
+    color: var(--ink-muted);
   }
   .gain-pill {
     padding: 0.2rem 0.55rem;
-    border-radius: 999px;
-    font-size: 0.78rem;
+    border-radius: var(--radius-xs);
+    font-size: 0.74rem;
     font-weight: 600;
-    background: rgba(115, 218, 198, 0.16);
-    color: #73dac6;
+    font-family: var(--font-mono);
+    background: var(--state-ok-soft);
+    color: var(--state-ok);
   }
   .gain-neg {
-    background: rgba(247, 118, 142, 0.16);
-    color: #f7768e;
+    background: var(--state-danger-soft);
+    color: var(--state-danger);
   }
   .kpi-label {
     display: block;
-    font-size: 0.72rem;
-    opacity: 0.68;
+    font-size: 0.74rem;
+    color: var(--ink-muted);
   }
   .muted {
-    opacity: 0.82;
+    color: var(--ink-secondary);
   }
   .gain-text {
     color: #73dac6;

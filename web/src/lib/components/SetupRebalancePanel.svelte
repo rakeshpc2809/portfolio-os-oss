@@ -40,7 +40,14 @@
 
   type WorkspaceTab = 'overview' | 'buckets' | 'import' | 'tax';
 
-  const PALETTE = ['#7DCFFF', '#9D7CD8', '#E0AF68', '#73DAC6', '#F7768E', '#7AA2F7'];
+  const PALETTE = [
+    'var(--bucket-core)',
+    'var(--bucket-satellite)',
+    'var(--bucket-gold)',
+    'var(--bucket-liquid)',
+    'var(--bucket-legacy)',
+    'var(--state-action)'
+  ];
 
   interface Props {
     initialValuations?: BucketValuation[];
@@ -118,7 +125,10 @@
       errorMessage = null;
       return;
     }
-    errorMessage = err instanceof Error ? err.message : String(err);
+    const raw = err instanceof Error ? err.message : String(err);
+    errorMessage = raw.includes('<!DOCTYPE') || raw.includes('<html')
+      ? 'Local API server is unreachable (received HTML instead of JSON). Start core-rs or connect your API token.'
+      : raw;
   }
 
   async function refreshPlan() {
@@ -443,44 +453,48 @@
     <div class="alert alert-ok" role="status">{statusMessage}</div>
   {/if}
 
-  {#if activeTab === 'overview'}
-    <OverviewTab
-      {policy} {fifoSummary} {plan} {waterfall} {hasRealHoldings} {useSampleData}
-      {inflowInr} {detectedSip} {schemeNameByIsin} {zenMode}
-      onNavigate={(tab) => { activeTab = tab; if (tab === 'overview') refreshPlan(); }}
-      onInflowChange={(next) => { inflowInr = next; refreshPlan(); }}
-      onToggleSampleData={(enabled) => { useSampleData = enabled; refreshPlan(); }}
-      onRefreshPlan={refreshPlan}
-    />
-  {:else if activeTab === 'buckets' && policy}
-    <BucketsTab
-      {policy} {activeTargetSumBps} {discoveredUnmappedIsins}
-      onAddBucket={addBucket} onRemoveBucket={removeBucket}
-      onAssignScheme={assignSchemeToBucket} onRemoveScheme={removeScheme}
-      onSavePolicy={handleSavePolicy}
-      onValidationError={(msg) => (errorMessage = msg)}
-    />
-  {:else if activeTab === 'import'}
-    <ImportTab
-      {csvText} {csvPreview} {lastBatchId} {casFiles} {casPassword} {casParsing}
-      {casCommitting} {casResult} {syncingNavs} {manualNavText} {confirmClearLedger}
-      onCasFilesChange={(files) => (casFiles = files)}
-      onCasPasswordChange={(pw) => (casPassword = pw)}
-      onParseCasPdf={handleParseCasPdf}
-      onCommitCasTransactions={handleCommitCasTransactions}
-      onCsvTextChange={(text) => (csvText = text)}
-      onPreviewCsv={handlePreviewCsv}
-      onCommitCsv={handleCommitCsv}
-      onUndoLastImport={handleUndoLastImport}
-      onManualNavTextChange={(text) => (manualNavText = text)}
-      onManualNavImport={handleManualNavImport}
-      onSetConfirmClear={(val) => (confirmClearLedger = val)}
-      onClearAllTransactions={handleClearAllTransactions}
-    />
-  {:else if activeTab === 'tax' && fifoSummary}
-    <TaxLotsTab
-      {fifoSummary} {groupedTaxLots}
-      currency={policy?.base_currency || 'INR'} {zenMode}
-    />
-  {/if}
+  {#key activeTab}
+    <div class="anim-rise">
+      {#if activeTab === 'overview'}
+        <OverviewTab
+          {policy} {fifoSummary} {plan} {waterfall} {hasRealHoldings} {useSampleData}
+          {inflowInr} {detectedSip} {schemeNameByIsin} {zenMode}
+          onNavigate={(tab) => { activeTab = tab; if (tab === 'overview') refreshPlan(); }}
+          onInflowChange={(next) => { inflowInr = next; refreshPlan(); }}
+          onToggleSampleData={(enabled) => { useSampleData = enabled; refreshPlan(); }}
+          onRefreshPlan={refreshPlan}
+        />
+      {:else if activeTab === 'buckets' && policy}
+        <BucketsTab
+          {policy} {activeTargetSumBps} {discoveredUnmappedIsins}
+          onAddBucket={addBucket} onRemoveBucket={removeBucket}
+          onAssignScheme={assignSchemeToBucket} onRemoveScheme={removeScheme}
+          onSavePolicy={handleSavePolicy}
+          onValidationError={(msg) => (errorMessage = msg)}
+        />
+      {:else if activeTab === 'import'}
+        <ImportTab
+          {csvText} {csvPreview} {lastBatchId} {casFiles} {casPassword} {casParsing}
+          {casCommitting} {casResult} {syncingNavs} {manualNavText} {confirmClearLedger}
+          onCasFilesChange={(files) => (casFiles = files)}
+          onCasPasswordChange={(pw) => (casPassword = pw)}
+          onParseCasPdf={handleParseCasPdf}
+          onCommitCasTransactions={handleCommitCasTransactions}
+          onCsvTextChange={(text) => (csvText = text)}
+          onPreviewCsv={handlePreviewCsv}
+          onCommitCsv={handleCommitCsv}
+          onUndoLastImport={handleUndoLastImport}
+          onManualNavTextChange={(text) => (manualNavText = text)}
+          onManualNavImport={handleManualNavImport}
+          onSetConfirmClear={(val) => (confirmClearLedger = val)}
+          onClearAllTransactions={handleClearAllTransactions}
+        />
+      {:else if activeTab === 'tax' && fifoSummary}
+        <TaxLotsTab
+          {fifoSummary} {groupedTaxLots}
+          currency={policy?.base_currency || 'INR'} {zenMode}
+        />
+      {/if}
+    </div>
+  {/key}
 </section>
