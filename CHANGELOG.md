@@ -3,7 +3,7 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.6] - 2026-12-31
 
 ### Fixed
 - Synced `core-rs/Cargo.lock` and `src-tauri/Cargo.lock` to `0.1.5`, updated `just bump` to refresh both lockfiles, and extended `scripts/check_versions.sh` to verify lockfile parity.

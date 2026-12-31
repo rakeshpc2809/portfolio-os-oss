@@ -87,7 +87,7 @@ cargo run -p portfolio-server
 
 ## Releases & Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.1.0`–`v0.1.5`).
+- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.1.0`–`v0.1.6`).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design and security boundaries.
 - [CONVENTIONS.md](CONVENTIONS.md) — Exact integer math, FIFO rules, and contributor invariants.
 - [docs/examples/](docs/examples/) — Optional reference YAML configs (Litestream, NSE holidays, sample SIP schedule).
