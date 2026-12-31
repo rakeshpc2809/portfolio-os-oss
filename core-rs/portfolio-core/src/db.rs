@@ -11,6 +11,9 @@ use crate::models::{FireProfile, UndoImportResult};
 use crate::nav::{NavCacheStatus, NavEntry};
 use crate::policy::PolicyConfig;
 
+/// Current SQLite schema version tracked via `PRAGMA user_version`.
+pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+
 /// Thread-safe handle to the local single-file SQLite database.
 #[derive(Clone)]
 pub struct Db {
@@ -22,9 +25,8 @@ impl Db {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(Box::new(e))
-            })?;
+            fs::create_dir_all(parent)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -45,58 +47,58 @@ impl Db {
         Self::init(conn)
     }
 
-    fn init(conn: Connection) -> rusqlite::Result<Self> {
+    fn init(mut conn: Connection) -> rusqlite::Result<Self> {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
-
-            -- Drop cache rows in the old DD-Mon-YYYY format; NAVs are re-fetchable.
-            CREATE TABLE IF NOT EXISTS app_settings (
-                key TEXT PRIMARY KEY,
-                value_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-
-            CREATE TABLE IF NOT EXISTS import_batches (
-                batch_id TEXT PRIMARY KEY,
-                source TEXT NOT NULL,
-                created_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
-
-            CREATE TABLE IF NOT EXISTS transactions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                import_batch_id TEXT,
-                folio_no TEXT NOT NULL DEFAULT '',
-                isin TEXT NOT NULL,
-                tx_date TEXT NOT NULL,
-                tx_type TEXT NOT NULL,
-                units_micros INTEGER NOT NULL,
-                amount_paise INTEGER NOT NULL,
-                FOREIGN KEY (import_batch_id) REFERENCES import_batches(batch_id)
-            );
-
-            CREATE TABLE IF NOT EXISTS nav_cache (
-                isin TEXT PRIMARY KEY,
-                nav_micros INTEGER NOT NULL,
-                nav_date TEXT NOT NULL,
-                fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
-            );
             ",
         )?;
-        // Migrate old nav_cache tables that only had `nav_paise` (NAVs are re-fetchable).
-        let has_nav_micros: bool = {
-            let mut stmt = conn.prepare("PRAGMA table_info(nav_cache)")?;
-            let names: Vec<String> = stmt
-                .query_map([], |r| r.get::<_, String>(1))?
-                .collect::<rusqlite::Result<_>>()?;
-            names.iter().any(|n| n == "nav_micros")
-        };
-        if !has_nav_micros {
-            conn.execute_batch(
+        Self::migrate(&mut conn)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                std::io::Error::other(format!(
+                    "database schema version {version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
+                )),
+            )));
+        }
+
+        if version < 1 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(
                 "
-                DROP TABLE nav_cache;
-                CREATE TABLE nav_cache (
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS import_batches (
+                    batch_id TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                );
+
+                CREATE TABLE IF NOT EXISTS transactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    import_batch_id TEXT,
+                    folio_no TEXT NOT NULL DEFAULT '',
+                    isin TEXT NOT NULL,
+                    tx_date TEXT NOT NULL,
+                    tx_type TEXT NOT NULL,
+                    units_micros INTEGER NOT NULL,
+                    amount_paise INTEGER NOT NULL,
+                    FOREIGN KEY (import_batch_id) REFERENCES import_batches(batch_id)
+                );
+
+                CREATE TABLE IF NOT EXISTS nav_cache (
                     isin TEXT PRIMARY KEY,
                     nav_micros INTEGER NOT NULL,
                     nav_date TEXT NOT NULL,
@@ -104,14 +106,37 @@ impl Db {
                 );
                 ",
             )?;
+
+            // Legacy v0 databases had `nav_paise` instead of `nav_micros` (NAVs are re-fetchable).
+            let has_nav_micros: bool = {
+                let mut stmt = tx.prepare("PRAGMA table_info(nav_cache)")?;
+                let names: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))?
+                    .collect::<rusqlite::Result<_>>()?;
+                names.iter().any(|n| n == "nav_micros")
+            };
+            if !has_nav_micros {
+                tx.execute_batch(
+                    "
+                    DROP TABLE nav_cache;
+                    CREATE TABLE nav_cache (
+                        isin TEXT PRIMARY KEY,
+                        nav_micros INTEGER NOT NULL,
+                        nav_date TEXT NOT NULL,
+                        fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    );
+                    ",
+                )?;
+            }
+            tx.execute(
+                "DELETE FROM nav_cache WHERE nav_date NOT GLOB '????-??-??'",
+                [],
+            )?;
+            tx.pragma_update(None, "user_version", 1i64)?;
+            tx.commit()?;
         }
-        conn.execute(
-            "DELETE FROM nav_cache WHERE nav_date NOT GLOB '????-??-??'",
-            [],
-        )?;
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+
+        Ok(())
     }
 
     fn lock_conn(&self) -> rusqlite::Result<std::sync::MutexGuard<'_, Connection>> {
@@ -122,7 +147,10 @@ impl Db {
         })
     }
 
-    fn get_setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> rusqlite::Result<Option<T>> {
+    fn get_setting<T: serde::de::DeserializeOwned>(
+        &self,
+        key: &str,
+    ) -> rusqlite::Result<Option<T>> {
         let conn = self.lock_conn()?;
         let raw: Option<String> = conn
             .query_row(
@@ -135,7 +163,11 @@ impl Db {
         match raw {
             // Never fall back to defaults over unreadable user data: a later save would overwrite it.
             Some(json) => serde_json::from_str(&json).map(Some).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Text,
+                    Box::new(e),
+                )
             }),
             None => Ok(None),
         }
@@ -288,14 +320,14 @@ impl Db {
 
     pub fn get_nav_cache_status(&self) -> rusqlite::Result<NavCacheStatus> {
         let conn = self.lock_conn()?;
-        let count: i64 =
-            conn.query_row("SELECT COUNT(*) FROM nav_cache", [], |r| r.get(0))?;
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM nav_cache", [], |r| r.get(0))?;
         let latest_nav_date: Option<String> = conn
             .query_row("SELECT MAX(nav_date) FROM nav_cache", [], |r| r.get(0))
             .optional()?
             .flatten();
         let today_iso = today_utc_iso();
-        let stale = count == 0 || crate::nav::is_nav_date_stale(latest_nav_date.as_deref(), &today_iso);
+        let stale =
+            count == 0 || crate::nav::is_nav_date_stale(latest_nav_date.as_deref(), &today_iso);
         Ok(NavCacheStatus {
             cached_count: count.max(0) as usize,
             stale,
@@ -370,4 +402,72 @@ fn today_utc_iso() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = y + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_db_sets_current_schema_version() {
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.lock_conn().unwrap();
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migrates_legacy_v0_nav_cache_and_preserves_transactions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE import_batches (
+                batch_id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            CREATE TABLE transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                import_batch_id TEXT,
+                folio_no TEXT NOT NULL DEFAULT '',
+                isin TEXT NOT NULL,
+                tx_date TEXT NOT NULL,
+                tx_type TEXT NOT NULL,
+                units_micros INTEGER NOT NULL,
+                amount_paise INTEGER NOT NULL
+            );
+            CREATE TABLE nav_cache (
+                isin TEXT PRIMARY KEY,
+                nav_paise INTEGER NOT NULL,
+                nav_date TEXT NOT NULL
+            );
+            INSERT INTO import_batches (batch_id, source) VALUES ('b1', 'csv');
+            INSERT INTO transactions (import_batch_id, folio_no, isin, tx_date, tx_type, units_micros, amount_paise)
+                VALUES ('b1', '1001', 'INF879O01027', '2026-01-10', 'BUY', 1000000, 50000);
+            INSERT INTO nav_cache (isin, nav_paise, nav_date)
+                VALUES ('INF879O01027', 8456, '26-Dec-2026');
+            ",
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+        let version: i64 = db
+            .lock_conn()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(db.load_all_transactions().unwrap().len(), 1);
+        assert_eq!(db.get_nav_cache_status().unwrap().cached_count, 0);
+    }
+
+    #[test]
+    fn rejects_newer_schema_version() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+            .unwrap();
+        assert!(Db::init(conn).is_err());
+    }
 }

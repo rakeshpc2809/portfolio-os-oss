@@ -195,7 +195,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/nav/sync", post(sync_amfi_navs))
         .route("/api/v1/tax/fifo-summary", get(get_fifo_tax_summary))
-        .layer(middleware::from_fn_with_state(state.clone(), security_guard))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            security_guard,
+        ))
         .with_state(state)
 }
 

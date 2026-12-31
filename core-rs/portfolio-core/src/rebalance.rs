@@ -146,7 +146,14 @@ pub fn build_trim_waterfall(
     urgent: bool,
     allow_taxable: bool,
 ) -> WaterfallResult {
-    build_trim_waterfall_for_buckets(policy, summary, target_trim_paise, urgent, allow_taxable, None)
+    build_trim_waterfall_for_buckets(
+        policy,
+        summary,
+        target_trim_paise,
+        urgent,
+        allow_taxable,
+        None,
+    )
 }
 
 pub fn build_trim_waterfall_for_buckets(
@@ -333,8 +340,7 @@ pub fn build_trim_waterfall_for_buckets(
 
                 let units_sold =
                     ((lot.units_micros as i128) * (take_val as i128) / (cur_val as i128)) as i64;
-                let gain_slice =
-                    ((gain as i128) * (take_val as i128) / (cur_val as i128)) as i64;
+                let gain_slice = ((gain as i128) * (take_val as i128) / (cur_val as i128)) as i64;
 
                 let (exemption_applied, taxable_amount, tax_drag) = if !is_india_tax {
                     (0, 0, 0)
@@ -342,9 +348,17 @@ pub fn build_trim_waterfall_for_buckets(
                     let applied = gain_slice.min(exemption_left);
                     exemption_left -= applied;
                     let taxable = (gain_slice - applied).max(0);
-                    (applied, taxable, compute_tax_drag_paise(taxable, true, category))
+                    (
+                        applied,
+                        taxable,
+                        compute_tax_drag_paise(taxable, true, category),
+                    )
                 } else if gain_slice > 0 {
-                    (0, gain_slice, compute_tax_drag_paise(gain_slice, lot.is_ltcg, category))
+                    (
+                        0,
+                        gain_slice,
+                        compute_tax_drag_paise(gain_slice, lot.is_ltcg, category),
+                    )
                 } else {
                     (0, 0, 0)
                 };
@@ -572,7 +586,9 @@ pub fn plan_fresh_inflow(
     // Bound the grand total once so every later i64 sum is safe.
     valuations
         .iter()
-        .try_fold(inflow, |acc, v| acc.checked_add(v.current_value_paise.max(0)))
+        .try_fold(inflow, |acc, v| {
+            acc.checked_add(v.current_value_paise.max(0))
+        })
         .ok_or_else(|| "Amounts are too large to process.".to_string())?;
 
     let active_buckets: Vec<_> = policy
@@ -618,7 +634,8 @@ pub fn plan_fresh_inflow(
             }
         } else {
             for (i, b) in active_buckets.iter().enumerate() {
-                let share = ((inflow as i128) * (b.target_bps as i128) / (BPS_TOTAL as i128)) as i64;
+                let share =
+                    ((inflow as i128) * (b.target_bps as i128) / (BPS_TOTAL as i128)) as i64;
                 buys[i] = share;
                 remaining -= share;
             }

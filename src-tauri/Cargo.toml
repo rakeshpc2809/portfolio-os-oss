@@ -2,6 +2,7 @@
 name = "portfolio-os-desktop"
 version = "0.1.5"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
 description = "Portfolio OS native desktop app (Tauri v2 + portfolio-core IPC + Svelte 5)"
 

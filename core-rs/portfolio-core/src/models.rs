@@ -73,7 +73,7 @@ impl DemoSummary {
             is_demo: true,
             currency: "INR".to_string(),
             verdict: "Mostly balanced — next SIP can top up Mid Cap.".to_string(),
-            total_value_paise: 125_000_000, // ₹12,50,000.00
+            total_value_paise: 125_000_000,            // ₹12,50,000.00
             tax_free_ltcg_remaining_paise: 12_500_000, // ₹1,25,000.00
             valuations: vec![
                 BucketValuation {

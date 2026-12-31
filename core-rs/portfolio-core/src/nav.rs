@@ -81,7 +81,9 @@ fn to_iso_date(raw: &str) -> Option<String> {
     if crate::csv_import::is_iso_date(raw) {
         return Some(raw.to_string());
     }
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const M: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
     let mut p = raw.split('-');
     let day: u32 = p.next()?.parse().ok()?;
     let mon = p.next()?;

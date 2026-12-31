@@ -3,7 +3,30 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [0.1.4] - Unreleased
+## [Unreleased]
+
+### Fixed
+- Synced `core-rs/Cargo.lock` and `src-tauri/Cargo.lock` to `0.1.5`, updated `just bump` to refresh both lockfiles, and extended `scripts/check_versions.sh` to verify lockfile parity.
+- Removed wall-clock dependency from `amfi_nav_parser_and_sqlite_cache` by asserting staleness on fixed dates.
+- Gated `.github/workflows/release.yml` behind a `verify` job (`check_versions.sh`, `cargo fmt --check`, `cargo test --workspace --locked`, `clippy`, and `web` check/test/build) and passed `-- --locked` to Tauri builds.
+
+### Added
+- `SHA256SUMS.txt` generation and `actions/attest-build-provenance` attestation in `release.yml`, plus documented optional code-signing secrets.
+- `rust-toolchain.toml` and `rust-version = "1.88"` MSRV declarations.
+- `PRAGMA user_version` schema migration runner with migration tests in `db.rs`.
+- `.github/CODEOWNERS` and structured GitHub issue templates.
+
+### Changed
+- Pinned all GitHub Actions in `ci.yml` to full 40-character commit SHAs, added `licenses` to `cargo-deny`, added `cargo fmt --check` to CI, and added `clippy` for `src-tauri`.
+- Renamed `scripts/agy_quick_check.sh` to `scripts/repo_guard.sh` and wired it into CI.
+
+## [0.1.5] - 2026-12-30
+
+### Changed
+- Redesigned Svelte 5 UI with OKLCH color system, cleaner hierarchy, and refined motion/polish.
+- Bumped package manifests to `0.1.5`.
+
+## [0.1.4] - 2026-12-28
 
 ### Added
 - Version-drift guard script (`scripts/check_versions.sh`), `just check-versions`, and `just bump VERSION`.

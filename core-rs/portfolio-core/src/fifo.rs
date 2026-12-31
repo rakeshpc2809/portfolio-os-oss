@@ -188,7 +188,9 @@ pub(crate) fn days_between_iso(from: &str, to: &str) -> i64 {
 /// Example: `"2026-12-27"` -> `("2026-04-01", "2027-03-31")`; `"2026-02-15"` -> `("2025-04-01", "2026-03-31")`.
 pub fn active_indian_fy_bounds(iso_date: &str) -> Result<(String, String), String> {
     if !crate::csv_import::is_iso_date(iso_date.trim()) {
-        return Err(format!("Invalid ISO date '{iso_date}' (expected valid YYYY-MM-DD)."));
+        return Err(format!(
+            "Invalid ISO date '{iso_date}' (expected valid YYYY-MM-DD)."
+        ));
     }
     let mut parts = iso_date.trim().split('-');
     let y: i64 = parts
@@ -259,8 +261,8 @@ pub fn compute_fifo_summary(
         if category == TaxCategory::Unmapped {
             unmapped_set.insert(tx.isin.clone());
         }
-        let in_active_fy = tx.tx_date.as_str() >= fy_start.as_str()
-            && tx.tx_date.as_str() <= fy_end.as_str();
+        let in_active_fy =
+            tx.tx_date.as_str() >= fy_start.as_str() && tx.tx_date.as_str() <= fy_end.as_str();
         match tx.tx_type.as_str() {
             "BUY" => {
                 if tx.units_micros > 0 {
@@ -293,7 +295,8 @@ pub fn compute_fifo_summary(
                     let cost_slice = ((front.cost_basis_paise as i128) * (take as i128)
                         / (front.units_micros as i128)) as i64;
                     let proceeds_slice = ((tx.amount_paise as i128) * (take as i128)
-                        / (total_sell_units as i128)) as i64;
+                        / (total_sell_units as i128))
+                        as i64;
                     let gain = proceeds_slice - cost_slice;
 
                     if in_active_fy {
@@ -306,9 +309,10 @@ pub fn compute_fifo_summary(
                                     .checked_add(gain)
                                     .ok_or_else(|| "112A LTCG sum overflowed i64".to_string())?;
                             } else {
-                                realized_non_112a_ltcg_paise = realized_non_112a_ltcg_paise
-                                    .checked_add(gain)
-                                    .ok_or_else(|| "Non-112A LTCG sum overflowed i64".to_string())?;
+                                realized_non_112a_ltcg_paise =
+                                    realized_non_112a_ltcg_paise.checked_add(gain).ok_or_else(
+                                        || "Non-112A LTCG sum overflowed i64".to_string(),
+                                    )?;
                             }
                         } else {
                             realized_stcg_paise = realized_stcg_paise
@@ -358,7 +362,10 @@ pub fn compute_fifo_summary(
     let mut total_current_value_paise: i64 = 0;
     for ((folio_no, isin), queue) in queues {
         let nav_opt = nav_micros_by_isin.get(&isin).copied();
-        let category = categories.get(&isin).copied().unwrap_or(TaxCategory::Unmapped);
+        let category = categories
+            .get(&isin)
+            .copied()
+            .unwrap_or(TaxCategory::Unmapped);
         for lot in queue {
             if nav_opt.is_none() {
                 missing_nav_set.insert(isin.clone());
@@ -366,8 +373,9 @@ pub fn compute_fifo_summary(
             let holding_days = days_between_iso(&lot.acquired_date, as_of_date);
             let is_ltcg = is_long_term(&lot.acquired_date, as_of_date, category);
             // units_micros (10^6) * nav_micros (10^6) / 10^10 = value in integer paise (10^2).
-            let current_value_paise = nav_opt
-                .map(|nav_micros| ((lot.units_micros as i128) * (nav_micros as i128) / 10_000_000_000) as i64);
+            let current_value_paise = nav_opt.map(|nav_micros| {
+                ((lot.units_micros as i128) * (nav_micros as i128) / 10_000_000_000) as i64
+            });
             let unrealized_gain_paise = current_value_paise.map(|v| v - lot.cost_basis_paise);
             total_invested_paise = total_invested_paise.saturating_add(lot.cost_basis_paise);
             total_current_value_paise = total_current_value_paise

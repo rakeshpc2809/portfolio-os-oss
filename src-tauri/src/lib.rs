@@ -179,5 +179,5 @@ pub fn run() {
             commit_parsed_transactions,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Portfolio OS desktop app"); // agy-allow-expect
+        .expect("error while running Portfolio OS desktop app"); // allow-expect
 }

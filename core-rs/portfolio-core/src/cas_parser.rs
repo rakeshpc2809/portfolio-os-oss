@@ -107,15 +107,20 @@ fn extract_folio(line: &str) -> Option<String> {
     // so dedup matches broker CSV exports that keep "/90".
     let parts: Vec<&str> = after.split_whitespace().collect();
     let token = if parts.len() >= 3 && parts[1] == "/" {
-        format!("{}/{}", parts[0].trim_matches('/'), parts[2].trim_matches('/'))
+        format!(
+            "{}/{}",
+            parts[0].trim_matches('/'),
+            parts[2].trim_matches('/')
+        )
     } else {
-        parts.first().copied().unwrap_or("").trim_matches('/').to_string()
+        parts
+            .first()
+            .copied()
+            .unwrap_or("")
+            .trim_matches('/')
+            .to_string()
     };
-    if token.is_empty() {
-        None
-    } else {
-        Some(token)
-    }
+    if token.is_empty() { None } else { Some(token) }
 }
 
 fn flush_cas_record(
@@ -519,11 +524,22 @@ pub fn parse_cas_pdf_bytes(pdf_bytes: &[u8], password: &str) -> Result<ParsedCas
     // Remove the temporary shape-mask spam; just report concise counts if nothing matched.
     if result.schemes.is_empty() || result.transactions.is_empty() {
         let line_count = extracted.lines().filter(|l| !l.trim().is_empty()).count();
-        let isin_lines = extracted.lines().filter(|l| l.to_ascii_uppercase().contains("ISIN")).count();
-        let folio_lines = extracted.lines().filter(|l| extract_folio(l).is_some()).count();
+        let isin_lines = extracted
+            .lines()
+            .filter(|l| l.to_ascii_uppercase().contains("ISIN"))
+            .count();
+        let folio_lines = extracted
+            .lines()
+            .filter(|l| extract_folio(l).is_some())
+            .count();
         let date_lines = extracted
             .lines()
-            .filter(|l| l.split_whitespace().next().and_then(parse_cas_date).is_some())
+            .filter(|l| {
+                l.split_whitespace()
+                    .next()
+                    .and_then(parse_cas_date)
+                    .is_some()
+            })
             .count();
         result.warnings.push(format!(
             "CAS parse diagnostics: {} chars, {} lines, {} ISIN lines, {} folio lines, {} DD-Mon-YYYY lines, {} schemes, {} txns.",

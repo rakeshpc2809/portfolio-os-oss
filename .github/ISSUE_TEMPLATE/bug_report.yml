@@ -1,0 +1,40 @@
+name: Bug report
+description: Report a bug or calculation mismatch (never attach real statements or PANs).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** Never paste real financial statements, PAN numbers, folio numbers, or auth tokens.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include synthetic/anonymized CSV or test inputs if relevant.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Portfolio OS version
+      placeholder: "e.g. v0.1.5"
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Runtime
+      options:
+        - Desktop App (Tauri v2 - Linux)
+        - Desktop App (Tauri v2 - macOS)
+        - Desktop App (Tauri v2 - Windows)
+        - Local HTTP Server (portfolio-server)
+    validations:
+      required: true

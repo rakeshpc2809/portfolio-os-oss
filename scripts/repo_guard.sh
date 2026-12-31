@@ -5,7 +5,7 @@ ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 cd "$ROOT"
 
 FAIL=0
-err() { echo "[agy-guard] FAIL: $1" >&2; FAIL=1; }
+err() { echo "[repo-guard] FAIL: $1" >&2; FAIL=1; }
 
 # 1. Block sensitive/local files from being tracked or staged
 FORBIDDEN_FILES="$(git ls-files --cached --others --exclude-standard | grep -E '(^|/)(\.env(\..*)?$|\.api_auth_token$)|(\.(db|db-wal|db-shm|pdf|zip)$)' | grep -vE '(^|/)\.env\.example$' || true)"
@@ -38,10 +38,10 @@ fi
 while IFS= read -r -d '' rs_file; do
   HITS="$(awk '
     /^[[:space:]]*#\[cfg\(test\)\]/ { exit }
-    /\.(unwrap|expect)\(/ && !/agy-allow-expect/ { printf "%s:%d:%s\n", FILENAME, NR, $0 }
+    /\.(unwrap|expect)\(/ && !/allow-expect/ { printf "%s:%d:%s\n", FILENAME, NR, $0 }
   ' "$rs_file")"
   if [[ -n "$HITS" ]]; then
-    err "Non-test unwrap()/expect() detected (handle Result or add // agy-allow-expect):"
+    err "Non-test unwrap()/expect() detected (handle Result or add // allow-expect):"
     echo "$HITS" >&2
   fi
 done < <(find core-rs/portfolio-core/src core-rs/portfolio-server/src src-tauri/src -type f -name '*.rs' -print0 2>/dev/null)

@@ -70,7 +70,13 @@ fn normalize_tx_type(raw: &str) -> Option<&'static str> {
         .collect();
     let has = |k: &str| words.contains(&k);
     if has("SWITCH") {
-        return if has("OUT") { Some("SELL") } else if has("IN") { Some("BUY") } else { None };
+        return if has("OUT") {
+            Some("SELL")
+        } else if has("IN") {
+            Some("BUY")
+        } else {
+            None
+        };
     }
     if has("SELL") || has("REDEMPTION") || has("REDEEM") || has("SWP") {
         Some("SELL")
@@ -89,7 +95,13 @@ fn normalize_tx_type(raw: &str) -> Option<&'static str> {
 pub(crate) fn is_iso_date(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 10
-        || !b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
+        || !b.iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
     {
         return false;
     }
@@ -130,7 +142,10 @@ pub fn preview_csv(
         .collect();
 
     let isin_idx = find_col(&headers, &["isin", "scheme_isin"]);
-    let date_idx = find_col(&headers, &["tx_date", "date", "transaction_date", "trade_date"]);
+    let date_idx = find_col(
+        &headers,
+        &["tx_date", "date", "transaction_date", "trade_date"],
+    );
     let type_idx = find_col(&headers, &["tx_type", "type", "transaction_type", "action"]);
     let units_idx = find_col(&headers, &["units", "quantity", "qty"]);
     let amount_idx = find_col(&headers, &["amount", "amount_inr", "value", "total_amount"]);
@@ -189,7 +204,11 @@ pub fn preview_csv(
         };
         let tx_type = tx_type.to_string();
         if !is_iso_date(&tx_date) {
-            warnings.push(format!("Row {}: date '{}' is not YYYY-MM-DD, skipped.", line_no + 2, tx_date));
+            warnings.push(format!(
+                "Row {}: date '{}' is not YYYY-MM-DD, skipped.",
+                line_no + 2,
+                tx_date
+            ));
             continue;
         }
         let folio_no = folio_idx
@@ -198,7 +217,11 @@ pub fn preview_csv(
             .unwrap_or_default();
 
         let Some(units_micros) = parse_scaled_decimal(&cols[units_i], 6) else {
-            warnings.push(format!("Row {}: invalid units '{}'.", line_no + 2, cols[units_i]));
+            warnings.push(format!(
+                "Row {}: invalid units '{}'.",
+                line_no + 2,
+                cols[units_i]
+            ));
             continue;
         };
         let Some(amount_paise) = parse_scaled_decimal(&cols[amount_i], 2) else {
@@ -259,12 +282,19 @@ mod tests {
     #[test]
     fn split_csv_line_handles_quotes_commas_whitespace_and_trailing_empty() {
         let fields = split_csv_line(r#"  "Fund, Direct Growth" , INF879O01027 , 2026-01-15 , "#);
-        assert_eq!(fields, vec!["Fund, Direct Growth", "INF879O01027", "2026-01-15", ""]);
+        assert_eq!(
+            fields,
+            vec!["Fund, Direct Growth", "INF879O01027", "2026-01-15", ""]
+        );
     }
 
     #[test]
     fn missing_required_headers_returns_warning_and_zero_rows() {
-        let preview = preview_csv("name,foo,bar\nA,1,2\n", &HashMap::new(), &PolicyConfig::default());
+        let preview = preview_csv(
+            "name,foo,bar\nA,1,2\n",
+            &HashMap::new(),
+            &PolicyConfig::default(),
+        );
         assert_eq!(preview.total_rows_read, 0);
         assert!(preview.new_rows.is_empty());
         assert!(!preview.warnings.is_empty());

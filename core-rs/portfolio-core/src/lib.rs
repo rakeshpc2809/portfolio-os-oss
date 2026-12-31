@@ -175,7 +175,12 @@ impl PortfolioCore {
             .unwrap_or(0);
         let batch_id = format!("batch_{ts_ms}");
         self.db
-            .commit_tx_batch(&batch_id, source, &preview.new_rows, preview.duplicate_count)
+            .commit_tx_batch(
+                &batch_id,
+                source,
+                &preview.new_rows,
+                preview.duplicate_count,
+            )
             .map_err(|e| e.to_string())
     }
 
@@ -515,8 +520,14 @@ Nippon India Small Cap Fund - Direct Plan - Growth - ISIN: INF204K01K15
         assert_eq!(parsed.schemes.len(), 2);
         assert_eq!(parsed.transactions.len(), 2);
         assert_eq!(parsed.schemes[0].folio_no, "12345678/90");
-        assert_eq!(parsed.schemes[0].suggestion.suggested_bucket_id, "large_cap");
-        assert_eq!(parsed.schemes[1].suggestion.suggested_bucket_id, "small_cap");
+        assert_eq!(
+            parsed.schemes[0].suggestion.suggested_bucket_id,
+            "large_cap"
+        );
+        assert_eq!(
+            parsed.schemes[1].suggestion.suggested_bucket_id,
+            "small_cap"
+        );
         assert_eq!(parsed.transactions[0].tx_date, "2026-01-15");
         assert_eq!(parsed.transactions[0].amount_paise, 1_000_000);
         assert_eq!(parsed.transactions[0].units_micros, 120_500_000);
@@ -534,15 +545,20 @@ mod audit_regressions {
 
     fn core(rows: &str) -> PortfolioCore {
         let c = PortfolioCore::open_in_memory().unwrap();
-        c.commit_csv_import(&format!("folio,isin,date,type,units,amount\n{rows}"), "t").unwrap();
+        c.commit_csv_import(&format!("folio,isin,date,type,units,amount\n{rows}"), "t")
+            .unwrap();
         c
     }
 
     #[test]
     fn types_and_dates_are_not_guessed() {
-        let p = core("").preview_csv_import("isin,date,type,units,amount\n\
+        let p = core("")
+            .preview_csv_import(
+                "isin,date,type,units,amount\n\
 INFA,2026-01-01,SIP Registered Purchase,1,100\nINFA,2026-01-02,Transferred In,1,100\n\
-INFA,05-01-2026,BUY,1,100\nINFA,2026-02-30,BUY,1,100\n").unwrap();
+INFA,05-01-2026,BUY,1,100\nINFA,2026-02-30,BUY,1,100\n",
+            )
+            .unwrap();
         assert_eq!(p.new_rows.len(), 1);
         assert_eq!(p.new_rows[0].tx_type, "BUY");
         assert_eq!(p.warnings.len(), 3);
@@ -551,19 +567,26 @@ INFA,05-01-2026,BUY,1,100\nINFA,2026-02-30,BUY,1,100\n").unwrap();
     #[test]
     fn exactly_twelve_months_is_short_term() {
         let s = core("1,INFA,2025-01-01,BUY,10,1000\n1,INFA,2026-01-01,SELL,10,2000\n")
-            .get_fifo_tax_summary("2026-02-01").unwrap();
+            .get_fifo_tax_summary("2026-02-01")
+            .unwrap();
         assert_eq!((s.realized_stcg_paise, s.realized_ltcg_paise), (100_000, 0));
     }
 
     #[test]
     fn oversell_is_an_error() {
-        assert!(core("1,INFA,2026-04-02,SELL,10,2000\n").get_fifo_tax_summary("2026-05-01").is_err());
+        assert!(
+            core("1,INFA,2026-04-02,SELL,10,2000\n")
+                .get_fifo_tax_summary("2026-05-01")
+                .is_err()
+        );
     }
 
     #[test]
     fn latest_nav_date_is_chronological() {
         let c = core("");
-        let s = c.ingest_amfi_nav_txt("1;INFA;-;X;1.00;31-Jan-2020\n2;INFB;-;Y;1.00;01-Dec-2026").unwrap();
+        let s = c
+            .ingest_amfi_nav_txt("1;INFA;-;X;1.00;31-Jan-2020\n2;INFB;-;Y;1.00;01-Dec-2026")
+            .unwrap();
         assert_eq!(s.latest_nav_date.as_deref(), Some("2026-12-01"));
     }
 
