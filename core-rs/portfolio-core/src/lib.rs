@@ -414,7 +414,14 @@ bad;line;ignored
         let status = core.ingest_amfi_nav_txt(sample).unwrap();
         assert_eq!(status.cached_count, 3);
         assert_eq!(status.latest_nav_date.as_deref(), Some("2026-12-26"));
-        assert!(!status.stale);
+        assert!(!nav::is_nav_date_stale(
+            status.latest_nav_date.as_deref(),
+            "2026-12-27"
+        ));
+        assert!(nav::is_nav_date_stale(
+            status.latest_nav_date.as_deref(),
+            "2026-12-30"
+        ));
     }
 
     #[test]

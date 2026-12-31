@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "lopdf",
  "rusqlite",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio-os-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "portfolio-core",
  "serde",

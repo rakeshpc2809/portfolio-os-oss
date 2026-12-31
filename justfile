@@ -21,6 +21,8 @@ bump VERSION:
     sed -i 's/^version = "[^"]*"/version = "'"$v"'"/' core-rs/Cargo.toml src-tauri/Cargo.toml; \
     sed -i 's/^portfolio-core = { version = "[^"]*"/portfolio-core = { version = "'"$v"'"/' core-rs/portfolio-server/Cargo.toml src-tauri/Cargo.toml; \
     node -e "const fs=require('fs'); for (const p of ['src-tauri/tauri.conf.json','web/package.json']) { const j=JSON.parse(fs.readFileSync(p,'utf8')); j.version=process.argv[1]; fs.writeFileSync(p, JSON.stringify(j,null,2)+'\n'); }" "$v"; \
+    (cd core-rs && cargo update -p portfolio-core -p portfolio-server); \
+    (cd src-tauri && cargo update -p portfolio-core -p portfolio-os-desktop); \
     ./scripts/check_versions.sh "$v"
 
 # Run Rust core workspace tests
