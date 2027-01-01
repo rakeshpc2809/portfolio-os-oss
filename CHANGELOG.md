@@ -3,6 +3,16 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.9] - 2027-01-01
+
+### Fixed
+- **Tab-switch crash (`SIGSEGV`) in WebKitGTK 4.1:** Removed `document.startViewTransition(apply)` from `switchTab()` in `SetupRebalancePanel.svelte`, which triggered a NULL-pointer dereference inside the bundled `libwebkit2gtk-4.1.so.0` (and unhandled `InvalidStateError` rejections when hidden) despite having no `view-transition-name` CSS.
+- **Debt Sec 50AA enum mismatch:** Fixed `BucketsTab.svelte` sending `DEBT_50_AA` instead of `DEBT50_AA`, which broke saving any policy containing a Debt Sec 50AA scheme (`422` deserialize error).
+- **Chart edge-case guards:** Clamped donut segment fraction to `[0, 1]` in `DashboardCharts.svelte` and guarded `rect.width <= 0` in `ProjectionsTab.svelte`.
+
+### Changed
+- Upgraded `scripts/smoke_freeze_prototype.py` to mock populated Desktop IPC data and click through every tab, chart, tax-lot accordion, and projection crosshair under frozen built-in prototypes in WebKit2 4.1.
+
 ## [0.1.8] - 2027-01-01
 
 ### Fixed
