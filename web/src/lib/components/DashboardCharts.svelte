@@ -53,7 +53,7 @@
   const donutSegments = $derived.by(() => {
     let offset = 0;
     return rows.map((r, i) => {
-      const frac = r.current_bps / 10000;
+      const frac = Math.max(0, Math.min(1, r.current_bps / 10000));
       const len = frac * CIRCUMFERENCE;
       const seg = {
         id: r.bucket_id,

@@ -443,19 +443,8 @@
   const TAB_ORDER: WorkspaceTab[] = ['overview', 'buckets', 'import', 'tax', 'projections'];
   function switchTab(nextTab: WorkspaceTab) {
     if (activeTab === nextTab) return;
-    const apply = () => {
-      activeTab = nextTab;
-      if (nextTab === 'overview') void refreshPlan();
-    };
-    const reduceMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
-    if (!reduceMotion && typeof doc.startViewTransition === 'function') {
-      doc.startViewTransition(apply);
-    } else {
-      apply();
-    }
+    activeTab = nextTab;
+    if (nextTab === 'overview') void refreshPlan();
   }
 
   function handleTabKeydown(e: KeyboardEvent, idx: number) {

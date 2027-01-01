@@ -5,7 +5,7 @@
   const TAX_CATEGORIES = [
     { value: 'EQUITY_DOMESTIC', label: 'Equity (12m / 112A)' },
     { value: 'HYBRID_MID', label: 'Hybrid (24m)' },
-    { value: 'DEBT_50_AA', label: 'Debt Sec 50AA (Slab)' },
+    { value: 'DEBT50_AA', label: 'Debt Sec 50AA (Slab)' },
     { value: 'GOLD_SILVER_FOF', label: 'Gold/Silver FoF (24m)' },
     { value: 'OVERSEAS_FOF', label: 'Overseas FoF (24m)' },
     { value: 'CUSTOM', label: 'Custom (24m)' }

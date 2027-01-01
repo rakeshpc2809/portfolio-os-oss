@@ -43,7 +43,7 @@ const basePolicy: PolicyConfig = {
       band_upper_bps: 500,
       is_liquid_sink: true,
       schemes: [
-        { isin: 'INF_DEBT', name: 'Debt Fund', weight_bps: 10000, tax_category: 'DEBT_50_AA', exit_load_days: 0 }
+        { isin: 'INF_DEBT', name: 'Debt Fund', weight_bps: 10000, tax_category: 'DEBT50_AA', exit_load_days: 0 }
       ]
     },
     {

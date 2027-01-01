@@ -181,6 +181,7 @@
   function handlePointerMove(e: PointerEvent) {
     if (!chart || !result) return;
     const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+    if (rect.width <= 0) return;
     const svgX = ((e.clientX - rect.left) / rect.width) * W;
     const rawYear = chart.xScale.invert(svgX);
     const clamped = Math.max(0, Math.min(result.horizon_years, Math.round(rawYear)));
