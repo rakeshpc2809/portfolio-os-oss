@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { scaleLinear } from 'd3-scale';
-  import { line as d3Line, curveMonotoneX } from 'd3-shape';
+  import { createLinearScale, monotoneLinePath } from '../../charts';
   import { Spring } from 'svelte/motion';
   import {
     runSipProjection,
@@ -162,18 +161,14 @@
       1,
       ...result.scenarios.flatMap((s) => s.points.map((p) => valueOf(p)))
     );
-    const xScale = scaleLinear().domain([0, Math.max(1, result.horizon_years)]).range([PAD_L, W - PAD_R]);
-    const yScale = scaleLinear().domain([0, maxY]).nice(4).range([H - PAD_B, PAD_T]);
-    const pathGen = d3Line<{ year: number; v: number }>()
-      .x((d) => xScale(d.year))
-      .y((d) => yScale(d.v))
-      .curve(curveMonotoneX);
+    const xScale = createLinearScale([0, Math.max(1, result.horizon_years)], [PAD_L, W - PAD_R]);
+    const yScale = createLinearScale([0, maxY], [H - PAD_B, PAD_T]).nice(4);
 
     const lines = result.scenarios.map((s, idx) => ({
       id: s.id,
       label: s.label,
       color: COLORS[idx % COLORS.length],
-      d: pathGen(s.points.map((p) => ({ year: p.year, v: valueOf(p) }))) ?? ''
+      d: monotoneLinePath(s.points.map((p) => ({ x: xScale(p.year), y: yScale(valueOf(p)) })))
     }));
     const yTicks = yScale.ticks(4).map((val) => ({ y: yScale(val), label: fmtCompact(val) }));
     const xTicks = xScale.ticks(Math.min(6, result.horizon_years)).map((yr) => ({
