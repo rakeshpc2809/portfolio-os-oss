@@ -7,10 +7,12 @@ use crate::models::BucketValuation;
 use crate::policy::{BPS_TOTAL, BucketRole, DriftMode, PolicyConfig, TaxCategory, TaxJurisdiction};
 
 /// Finance Act (No. 2) 2024 statutory rates in basis points + mandatory 4% cess.
-pub const EQUITY_LTCG_BASE_BPS: i128 = 1_250; // 12.5%
-pub const EQUITY_STCG_BASE_BPS: i128 = 2_000; // 20.0%
+pub const EQUITY_LTCG_BASE_BPS: i128 = 1_250; // 12.5% (from 2024-07-23)
+pub const EQUITY_STCG_BASE_BPS: i128 = 2_000; // 20.0% (from 2024-07-23)
+pub const EQUITY_LTCG_PRE_JUL23_BASE_BPS: i128 = 1_000; // 10.0% (< 2024-07-23)
+pub const EQUITY_STCG_PRE_JUL23_BASE_BPS: i128 = 1_500; // 15.0% (< 2024-07-23)
 pub const FOF_LTCG_BASE_BPS: i128 = 1_250; // 12.5% (>24m, no Sec 112A exemption)
-pub const SLAB_RATE_BASE_BPS: i128 = 3_000; // 30.0% (Sec 50AA debt / <24m FoF)
+pub const SLAB_RATE_BASE_BPS: i128 = 3_000; // 30.0% default (Sec 50AA debt / <24m FoF)
 pub const CESS_MULTIPLIER_BPS: i128 = 10_400; // 1.04x Health & Education Cess
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,24 +99,46 @@ pub struct RebalancePlan {
     pub trim_cash_overflow_paise: i64,
 }
 
-/// Computes tax drag in integer paise including 4% Health & Education Cess.
+/// Computes tax drag in integer paise including 4% Health & Education Cess (excl. surcharge),
+/// dispatching pre/post Finance Act (No. 2) 2024 (`2024-07-23`) rates by `sell_date`
+/// and using the user's configured `marginal_slab_bps` for slab-taxed categories.
+pub fn compute_tax_drag_paise_with_slab(
+    taxable_gain_paise: i64,
+    is_ltcg: bool,
+    category: TaxCategory,
+    marginal_slab_bps: u16,
+    sell_date: &str,
+) -> i64 {
+    if taxable_gain_paise <= 0 {
+        return 0;
+    }
+    let pre_jul23 = sell_date < crate::fifo::FINANCE_ACT_2024_CUTOFF_DATE;
+    let base_bps = match (category, is_ltcg) {
+        (TaxCategory::EquityDomestic, true) if pre_jul23 => EQUITY_LTCG_PRE_JUL23_BASE_BPS,
+        (TaxCategory::EquityDomestic, true) => EQUITY_LTCG_BASE_BPS,
+        (TaxCategory::EquityDomestic, false) if pre_jul23 => EQUITY_STCG_PRE_JUL23_BASE_BPS,
+        (TaxCategory::EquityDomestic, false) => EQUITY_STCG_BASE_BPS,
+        (TaxCategory::Debt50Aa, _) => i128::from(marginal_slab_bps),
+        (_, true) => FOF_LTCG_BASE_BPS,
+        (_, false) => i128::from(marginal_slab_bps),
+    };
+    let raw = (taxable_gain_paise as i128) * base_bps * CESS_MULTIPLIER_BPS;
+    (raw / (BPS_TOTAL as i128 * BPS_TOTAL as i128)) as i64
+}
+
+/// Computes tax drag in integer paise including 4% Health & Education Cess (post-Jul-23, 30% slab).
 pub fn compute_tax_drag_paise(
     taxable_gain_paise: i64,
     is_ltcg: bool,
     category: TaxCategory,
 ) -> i64 {
-    if taxable_gain_paise <= 0 {
-        return 0;
-    }
-    let base_bps = match (category, is_ltcg) {
-        (TaxCategory::EquityDomestic, true) => EQUITY_LTCG_BASE_BPS,
-        (TaxCategory::EquityDomestic, false) => EQUITY_STCG_BASE_BPS,
-        (TaxCategory::Debt50Aa, _) => SLAB_RATE_BASE_BPS,
-        (_, true) => FOF_LTCG_BASE_BPS,
-        (_, false) => SLAB_RATE_BASE_BPS,
-    };
-    let raw = (taxable_gain_paise as i128) * base_bps * CESS_MULTIPLIER_BPS;
-    (raw / (BPS_TOTAL as i128 * BPS_TOTAL as i128)) as i64
+    compute_tax_drag_paise_with_slab(
+        taxable_gain_paise,
+        is_ltcg,
+        category,
+        SLAB_RATE_BASE_BPS as u16,
+        crate::fifo::FINANCE_ACT_2024_CUTOFF_DATE,
+    )
 }
 
 /// Mutable working lot for FIFO trim simulation so partial sells in one tier
@@ -359,13 +383,25 @@ pub fn build_trim_waterfall_for_buckets(
                     (
                         applied,
                         taxable,
-                        compute_tax_drag_paise(taxable, true, category),
+                        compute_tax_drag_paise_with_slab(
+                            taxable,
+                            true,
+                            category,
+                            policy.triggers.marginal_slab_bps,
+                            &summary.as_of_date,
+                        ),
                     )
                 } else if gain_slice > 0 {
                     (
                         0,
                         gain_slice,
-                        compute_tax_drag_paise(gain_slice, lot.is_ltcg, category),
+                        compute_tax_drag_paise_with_slab(
+                            gain_slice,
+                            lot.is_ltcg,
+                            category,
+                            policy.triggers.marginal_slab_bps,
+                            &summary.as_of_date,
+                        ),
                     )
                 } else {
                     (0, 0, 0)
@@ -894,6 +930,11 @@ mod tests {
             unmapped_isins: vec![],
             missing_nav_isins: vec![],
             reconciliation_errors: vec![],
+            net_stcg_paise: 0,
+            net_112a_ltcg_paise: 0,
+            net_non_112a_ltcg_paise: 0,
+            unabsorbed_stcl_paise: 0,
+            unabsorbed_ltcl_paise: 0,
             exemption_limit_paise: 12_500_000,
             exemption_used_paise: 0,
             exemption_remaining_paise: 12_500_000,
@@ -1057,6 +1098,11 @@ mod tests {
             unmapped_isins: vec![],
             missing_nav_isins: vec![],
             reconciliation_errors: vec![],
+            net_stcg_paise: 0,
+            net_112a_ltcg_paise: 0,
+            net_non_112a_ltcg_paise: 0,
+            unabsorbed_stcl_paise: 0,
+            unabsorbed_ltcl_paise: 0,
             exemption_limit_paise: 12_500_000,
             exemption_used_paise: 0,
             exemption_remaining_paise: 12_500_000,
@@ -1119,6 +1165,11 @@ mod tests {
             unmapped_isins: vec![],
             missing_nav_isins: vec![],
             reconciliation_errors: vec![],
+            net_stcg_paise: 0,
+            net_112a_ltcg_paise: 0,
+            net_non_112a_ltcg_paise: 0,
+            unabsorbed_stcl_paise: 0,
+            unabsorbed_ltcl_paise: 0,
             exemption_limit_paise: 0,
             exemption_used_paise: 0,
             exemption_remaining_paise: 0,

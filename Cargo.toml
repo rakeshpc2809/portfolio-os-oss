@@ -1,8 +1,13 @@
 [workspace]
 resolver = "2"
 members = [
-    "portfolio-core",
-    "portfolio-server",
+    "core-rs/portfolio-core",
+    "core-rs/portfolio-server",
+    "src-tauri",
+]
+default-members = [
+    "core-rs/portfolio-core",
+    "core-rs/portfolio-server",
 ]
 
 [workspace.package]
