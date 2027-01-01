@@ -2,17 +2,96 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::csv_import::{CsvCommitResult, ParsedTx};
-use crate::models::{FireProfile, UndoImportResult};
+use crate::models::UndoImportResult;
 use crate::nav::{NavCacheStatus, NavEntry};
 use crate::policy::PolicyConfig;
 
 /// Current SQLite schema version tracked via `PRAGMA user_version`.
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+
+type MigrationFn = fn(&rusqlite::Transaction<'_>) -> rusqlite::Result<()>;
+
+const MIGRATIONS: &[(i64, MigrationFn)] = &[(1, migrate_v1), (2, migrate_v2)];
+
+fn migrate_v1(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS import_batches (
+            batch_id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            import_batch_id TEXT,
+            folio_no TEXT NOT NULL DEFAULT '',
+            isin TEXT NOT NULL,
+            tx_date TEXT NOT NULL,
+            tx_type TEXT NOT NULL,
+            units_micros INTEGER NOT NULL,
+            amount_paise INTEGER NOT NULL,
+            FOREIGN KEY (import_batch_id) REFERENCES import_batches(batch_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS nav_cache (
+            isin TEXT PRIMARY KEY,
+            nav_micros INTEGER NOT NULL,
+            nav_date TEXT NOT NULL,
+            fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        ",
+    )?;
+
+    // Legacy v0 databases had `nav_paise` instead of `nav_micros` (NAVs are re-fetchable).
+    let has_nav_micros: bool = {
+        let mut stmt = tx.prepare("PRAGMA table_info(nav_cache)")?;
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<_>>()?;
+        names.iter().any(|n| n == "nav_micros")
+    };
+    if !has_nav_micros {
+        tx.execute_batch(
+            "
+            DROP TABLE nav_cache;
+            CREATE TABLE nav_cache (
+                isin TEXT PRIMARY KEY,
+                nav_micros INTEGER NOT NULL,
+                nav_date TEXT NOT NULL,
+                fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+            ",
+        )?;
+    }
+    tx.execute(
+        "DELETE FROM nav_cache WHERE nav_date NOT GLOB '????-??-??'",
+        [],
+    )?;
+    Ok(())
+}
+
+fn migrate_v2(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "
+        CREATE INDEX IF NOT EXISTS idx_transactions_date_id
+            ON transactions(tx_date ASC, id ASC);
+        CREATE INDEX IF NOT EXISTS idx_transactions_batch
+            ON transactions(import_batch_id);
+        ",
+    )?;
+    Ok(())
+}
 
 /// Thread-safe handle to the local single-file SQLite database.
 #[derive(Clone)]
@@ -33,13 +112,33 @@ impl Db {
                 let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
             }
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .mode(0o600)
+                .open(path);
+        }
         let conn = Connection::open(path)?;
+        let db = Self::init(conn)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = path.with_file_name(format!(
+                    "{}{suffix}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                if sidecar.exists() {
+                    let _ = fs::set_permissions(&sidecar, fs::Permissions::from_mode(0o600));
+                }
+            }
         }
-        Self::init(conn)
+        Ok(db)
     }
 
     pub fn open_in_memory() -> rusqlite::Result<Self> {
@@ -51,7 +150,11 @@ impl Db {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA cache_size = -16000;
             ",
         )?;
         Self::migrate(&mut conn)?;
@@ -70,70 +173,13 @@ impl Db {
             )));
         }
 
-        if version < 1 {
-            let tx = conn.transaction()?;
-            tx.execute_batch(
-                "
-                CREATE TABLE IF NOT EXISTS app_settings (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-
-                CREATE TABLE IF NOT EXISTS import_batches (
-                    batch_id TEXT PRIMARY KEY,
-                    source TEXT NOT NULL,
-                    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-
-                CREATE TABLE IF NOT EXISTS transactions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    import_batch_id TEXT,
-                    folio_no TEXT NOT NULL DEFAULT '',
-                    isin TEXT NOT NULL,
-                    tx_date TEXT NOT NULL,
-                    tx_type TEXT NOT NULL,
-                    units_micros INTEGER NOT NULL,
-                    amount_paise INTEGER NOT NULL,
-                    FOREIGN KEY (import_batch_id) REFERENCES import_batches(batch_id)
-                );
-
-                CREATE TABLE IF NOT EXISTS nav_cache (
-                    isin TEXT PRIMARY KEY,
-                    nav_micros INTEGER NOT NULL,
-                    nav_date TEXT NOT NULL,
-                    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
-                );
-                ",
-            )?;
-
-            // Legacy v0 databases had `nav_paise` instead of `nav_micros` (NAVs are re-fetchable).
-            let has_nav_micros: bool = {
-                let mut stmt = tx.prepare("PRAGMA table_info(nav_cache)")?;
-                let names: Vec<String> = stmt
-                    .query_map([], |r| r.get::<_, String>(1))?
-                    .collect::<rusqlite::Result<_>>()?;
-                names.iter().any(|n| n == "nav_micros")
-            };
-            if !has_nav_micros {
-                tx.execute_batch(
-                    "
-                    DROP TABLE nav_cache;
-                    CREATE TABLE nav_cache (
-                        isin TEXT PRIMARY KEY,
-                        nav_micros INTEGER NOT NULL,
-                        nav_date TEXT NOT NULL,
-                        fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
-                    );
-                    ",
-                )?;
+        for &(target_ver, migrate_fn) in MIGRATIONS {
+            if version < target_ver {
+                let tx = conn.transaction()?;
+                migrate_fn(&tx)?;
+                tx.pragma_update(None, "user_version", target_ver)?;
+                tx.commit()?;
             }
-            tx.execute(
-                "DELETE FROM nav_cache WHERE nav_date NOT GLOB '????-??-??'",
-                [],
-            )?;
-            tx.pragma_update(None, "user_version", 1i64)?;
-            tx.commit()?;
         }
 
         Ok(())
@@ -190,14 +236,6 @@ impl Db {
         Ok(())
     }
 
-    pub fn get_fire_profile(&self) -> rusqlite::Result<Option<FireProfile>> {
-        self.get_setting("fire_profile")
-    }
-
-    pub fn save_fire_profile(&self, profile: &FireProfile) -> rusqlite::Result<()> {
-        self.save_setting("fire_profile", profile)
-    }
-
     pub fn get_policy(&self) -> rusqlite::Result<Option<PolicyConfig>> {
         self.get_setting("policy_config")
     }
@@ -247,11 +285,13 @@ impl Db {
             "INSERT INTO import_batches (batch_id, source) VALUES (?1, ?2)",
             params![batch_id, source],
         )?;
-        for row in rows {
-            tx.execute(
+        {
+            let mut stmt = tx.prepare_cached(
                 "INSERT INTO transactions (import_batch_id, folio_no, isin, tx_date, tx_type, units_micros, amount_paise)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
+            )?;
+            for row in rows {
+                stmt.execute(params![
                     batch_id,
                     row.folio_no,
                     row.isin,
@@ -259,8 +299,8 @@ impl Db {
                     row.tx_type,
                     row.units_micros,
                     row.amount_paise
-                ],
-            )?;
+                ])?;
+            }
         }
         tx.commit()?;
         Ok(CsvCommitResult {
@@ -280,29 +320,31 @@ impl Db {
         Ok(deleted)
     }
 
-    /// Removes all transactions belonging to an import batch (1-click Undo Import).
+    /// Atomically removes all transactions belonging to an import batch (1-click Undo Import).
     pub fn undo_import_batch(&self, batch_id: &str) -> rusqlite::Result<UndoImportResult> {
-        let conn = self.lock_conn()?;
-        let deleted = conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let deleted = tx.execute(
             "DELETE FROM transactions WHERE import_batch_id = ?1",
             params![batch_id],
         )?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM import_batches WHERE batch_id = ?1",
             params![batch_id],
         )?;
+        tx.commit()?;
         Ok(UndoImportResult {
             batch_id: batch_id.to_string(),
             deleted_transactions: deleted,
         })
     }
 
-    /// Upserts parsed AMFI NAV entries into the local SQLite cache.
+    /// Upserts parsed AMFI NAV entries into the local SQLite cache using a cached statement.
     pub fn upsert_nav_entries(&self, entries: &[NavEntry]) -> rusqlite::Result<usize> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
-        for entry in entries {
-            tx.execute(
+        {
+            let mut stmt = tx.prepare_cached(
                 "
                 INSERT INTO nav_cache (isin, nav_micros, nav_date, fetched_at)
                 VALUES (?1, ?2, ?3, datetime('now'))
@@ -311,8 +353,10 @@ impl Db {
                     nav_date = excluded.nav_date,
                     fetched_at = datetime('now')
                 ",
-                params![entry.isin, entry.nav_micros, entry.nav_date],
             )?;
+            for entry in entries {
+                stmt.execute(params![entry.isin, entry.nav_micros, entry.nav_date])?;
+            }
         }
         tx.commit()?;
         Ok(entries.len())
@@ -325,7 +369,7 @@ impl Db {
             .query_row("SELECT MAX(nav_date) FROM nav_cache", [], |r| r.get(0))
             .optional()?
             .flatten();
-        let today_iso = today_utc_iso();
+        let today_iso = crate::fifo::today_ist_iso();
         let stale =
             count == 0 || crate::nav::is_nav_date_stale(latest_nav_date.as_deref(), &today_iso);
         Ok(NavCacheStatus {
@@ -355,7 +399,11 @@ impl Db {
 
     pub fn load_nav_map(&self) -> rusqlite::Result<HashMap<String, i64>> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare("SELECT isin, nav_micros FROM nav_cache")?;
+        let mut stmt = conn.prepare_cached(
+            "SELECT n.isin, n.nav_micros
+             FROM nav_cache n
+             WHERE n.isin IN (SELECT DISTINCT isin FROM transactions)",
+        )?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         let mut map = HashMap::new();
         for row in rows {
@@ -383,25 +431,6 @@ impl Db {
         let _ = self.commit_tx_batch(batch_id, "test_csv", &[row], 0)?;
         Ok(())
     }
-}
-
-/// Converts current UTC epoch seconds to `YYYY-MM-DD` (Howard Hinnant's civil-from-days).
-fn today_utc_iso() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let z = secs.div_euclid(86_400) + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = y + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[cfg(test)]

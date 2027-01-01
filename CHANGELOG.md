@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ## [0.1.6] - 2026-12-31
 
 ### Fixed
-- Synced `core-rs/Cargo.lock` and `src-tauri/Cargo.lock` to `0.1.5`, updated `just bump` to refresh both lockfiles, and extended `scripts/check_versions.sh` to verify lockfile parity.
+- Synced `core-rs/Cargo.lock` and `src-tauri/Cargo.lock` with package versions (now `0.1.6`), updated `just bump` to refresh both lockfiles, and extended `scripts/check_versions.sh` to verify lockfile parity.
 - Removed wall-clock dependency from `amfi_nav_parser_and_sqlite_cache` by asserting staleness on fixed dates.
 - Gated `.github/workflows/release.yml` behind a `verify` job (`check_versions.sh`, `cargo fmt --check`, `cargo test --workspace --locked`, `clippy`, and `web` check/test/build) and passed `-- --locked` to Tauri builds.
 

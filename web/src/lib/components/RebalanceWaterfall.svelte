@@ -102,6 +102,7 @@
 
 <style>
   .waterfall {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 0.75rem;

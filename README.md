@@ -85,6 +85,22 @@ cargo run -p portfolio-server
 
 ---
 
+## Verifying Downloads & Unsigned Installers
+
+Release installers are currently **unsigned** (no Apple Developer ID or Windows Authenticode certificate configured yet):
+
+- **macOS Gatekeeper:** Right-click the app → **Open**, or run `xattr -cr /Applications/"Portfolio OS.app"` after verifying the checksum.
+- **Windows SmartScreen:** Click **More info → Run anyway** only after verifying the checksum and provenance below.
+
+Verify downloads against the published `SHA256SUMS.txt` and GitHub build provenance attestation:
+
+```bash
+sha256sum -c SHA256SUMS.txt --ignore-missing
+gh attestation verify Portfolio.OS_0.1.6_amd64.deb -R rakeshpc2809/portfolio-os-oss
+```
+
+---
+
 ## Releases & Documentation
 
 - [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.1.0`–`v0.1.6`).

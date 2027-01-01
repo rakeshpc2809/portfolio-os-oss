@@ -8,48 +8,6 @@ pub struct HealthInfo {
     pub auth_enabled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FireScenario {
-    pub id: String,
-    pub label: String,
-    /// Monthly expense today in integer paise (e.g. 5_000_000 = ₹50,000.00).
-    pub monthly_expense_paise: i64,
-    pub active: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FireProfile {
-    pub birth_date: String,
-    pub target_retirement_age: u8,
-    /// Safe withdrawal rate in basis points (e.g. 350 = 3.50%).
-    pub swr_bps: u16,
-    /// Expected real return rate in basis points (e.g. 600 = 6.00%).
-    pub real_return_bps: u16,
-    /// Monthly SIP / contribution in integer paise.
-    pub monthly_contribution_paise: i64,
-    pub next_review_date: String,
-    pub scenarios: Vec<FireScenario>,
-}
-
-impl Default for FireProfile {
-    fn default() -> Self {
-        Self {
-            birth_date: "1995-01-01".to_string(),
-            target_retirement_age: 50,
-            swr_bps: 350,
-            real_return_bps: 600,
-            monthly_contribution_paise: 5_000_000, // ₹50,000.00
-            next_review_date: "2027-03-31".to_string(),
-            scenarios: vec![FireScenario {
-                id: "scen_1".to_string(),
-                label: "Primary Expense Target".to_string(),
-                monthly_expense_paise: 5_000_000,
-                active: true,
-            }],
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BucketValuation {
     pub bucket_id: String,

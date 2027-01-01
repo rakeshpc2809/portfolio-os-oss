@@ -158,7 +158,11 @@ export interface NavCacheStatus {
 }
 
 interface TauriInternals {
-  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  invoke<T>(
+    cmd: string,
+    args?: Record<string, unknown> | Uint8Array,
+    options?: { headers?: Record<string, string> }
+  ): Promise<T>;
 }
 
 function getTauri(): TauriInternals | null {
@@ -349,12 +353,37 @@ export interface FifoTaxSummary {
   realized_dividend_paise: number;
   unmapped_isins: string[];
   missing_nav_isins?: string[];
+  reconciliation_errors?: string[];
   exemption_limit_paise: number;
   exemption_used_paise: number;
   exemption_remaining_paise: number;
   total_invested_paise?: number;
   total_current_value_paise?: number;
   xirr_bps?: number | null;
+}
+
+export interface WorkspaceSnapshot {
+  policy: PolicyConfig;
+  nav_status: NavCacheStatus;
+  fifo_summary: FifoTaxSummary;
+  plan: RebalancePlan;
+  waterfall: WaterfallResult;
+}
+
+export async function getWorkspaceSnapshot(
+  as_of_date: string,
+  inflow_paise = 0
+): Promise<WorkspaceSnapshot> {
+  const tauri = getTauri();
+  if (tauri) {
+    return tauri.invoke<WorkspaceSnapshot>('get_workspace_snapshot', {
+      as_of_date,
+      inflow_paise
+    });
+  }
+  return httpJson<WorkspaceSnapshot>(
+    `/api/v1/workspace-snapshot?as_of=${encodeURIComponent(as_of_date)}&inflow_paise=${encodeURIComponent(String(inflow_paise))}`
+  );
 }
 
 export interface CasSchemeSummary {
@@ -386,17 +415,19 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export async function parseCasPdf(
-  pdf_bytes: number[],
+  pdfBytes: Uint8Array,
   password: string
 ): Promise<ParsedCasText> {
   const tauri = getTauri();
   if (tauri) {
-    return tauri.invoke<ParsedCasText>('parse_cas_pdf', { pdf_bytes, password });
+    return tauri.invoke<ParsedCasText>('parse_cas_pdf', pdfBytes, {
+      headers: { 'x-cas-password': password }
+    });
   }
   return httpJson<ParsedCasText>('/api/v1/imports/cas/parse', {
     method: 'POST',
     body: JSON.stringify({
-      pdf_base64: bytesToBase64(new Uint8Array(pdf_bytes)),
+      pdf_base64: bytesToBase64(pdfBytes),
       password
     })
   });

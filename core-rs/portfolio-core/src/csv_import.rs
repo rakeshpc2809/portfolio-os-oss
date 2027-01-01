@@ -125,6 +125,7 @@ pub fn preview_csv(
     existing_counts: &HashMap<ParsedTx, usize>,
     policy: &PolicyConfig,
 ) -> CsvImportPreview {
+    let csv_text = csv_text.strip_prefix('\u{feff}').unwrap_or(csv_text);
     let mut lines = csv_text.lines().filter(|l| !l.trim().is_empty());
     let Some(header_line) = lines.next() else {
         return CsvImportPreview {
@@ -238,13 +239,32 @@ pub fn preview_csv(
             continue;
         }
 
+        let (units_micros, amount_paise) = if tx_type == "SELL"
+            && units_micros < 0
+            && amount_paise <= 0
+        {
+            // Brokers frequently export redemptions with negative units and proceeds.
+            (units_micros.abs(), amount_paise.abs())
+        } else if units_micros < 0
+            || amount_paise < 0
+            || (tx_type != "DIVIDEND" && units_micros == 0)
+        {
+            warnings.push(format!(
+                "Row {}: negative/zero units or negative amount (possible reversal/rejection), skipped.",
+                line_no + 2
+            ));
+            continue;
+        } else {
+            (units_micros, amount_paise)
+        };
+
         let tx = ParsedTx {
             folio_no,
             isin: isin.clone(),
             tx_date,
             tx_type,
-            units_micros: units_micros.abs(),
-            amount_paise: amount_paise.abs(),
+            units_micros,
+            amount_paise,
         };
 
         let occ = seen_in_file.entry(tx.clone()).or_insert(0);
@@ -374,13 +394,15 @@ F1,INF879O01027,2026-01-15,SIP,10.0,1000.00
         let csv = "\
 folio,isin,date,type,units,amount
 F1,INF879O01027,2026-01-15,SELL,-5.25,-500.50
+F1,INF879O01027,2026-01-15,BUY,-1.0,-100.00
 F1,INF879O01027,2026-01-16,BUY,bad,100.00
 F1,INF879O01027,2026-01-17,BUY,1.0,oops
 ";
         let preview = preview_csv(csv, &HashMap::new(), &PolicyConfig::default());
         assert_eq!(preview.new_rows.len(), 1);
+        assert_eq!(preview.new_rows[0].tx_type, "SELL");
         assert_eq!(preview.new_rows[0].units_micros, 5_250_000);
         assert_eq!(preview.new_rows[0].amount_paise, 50_050);
-        assert_eq!(preview.warnings.len(), 2);
+        assert_eq!(preview.warnings.len(), 3);
     }
 }

@@ -5,16 +5,16 @@ use axum::response::Response;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use portfolio_core::PortfolioCore;
+use portfolio_core::WorkspaceSnapshot;
 use portfolio_core::csv_import::{CsvCommitResult, CsvImportPreview};
 use portfolio_core::fifo::FifoTaxSummary;
-use portfolio_core::models::{
-    BucketValuation, DemoSummary, FireProfile, HealthInfo, UndoImportResult,
-};
+use portfolio_core::models::{BucketValuation, DemoSummary, HealthInfo, UndoImportResult};
 use portfolio_core::nav::NavCacheStatus;
 use portfolio_core::policy::PolicyConfig;
 use portfolio_core::rebalance::RebalancePlan;
 use serde::Deserialize;
 use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::config::ServerConfig;
 
@@ -109,6 +109,13 @@ pub struct FifoSummaryQuery {
     pub as_of: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct WorkspaceSnapshotQuery {
+    pub as_of: String,
+    #[serde(default)]
+    pub inflow_paise: i64,
+}
+
 /// Constant-time byte comparison to avoid timing leaks on bearer tokens.
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.ct_eq(b).into()
@@ -155,17 +162,28 @@ async fn security_guard(
         _ => return Err(StatusCode::UNAUTHORIZED),
     }
 
-    Ok(next.run(req).await)
+    let mut resp = next.run(req).await;
+    let resp_headers = resp.headers_mut();
+    resp_headers.insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    resp_headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    resp_headers.insert(
+        header::REFERRER_POLICY,
+        header::HeaderValue::from_static("no-referrer"),
+    );
+    Ok(resp)
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/demo/summary", get(demo_summary))
-        .route(
-            "/api/v1/fire/profile",
-            get(get_fire_profile).post(save_fire_profile),
-        )
+        .route("/api/v1/workspace-snapshot", get(get_workspace_snapshot))
         .route("/api/v1/policy", get(get_policy).put(save_policy))
         .route("/api/v1/policy/presets", get(get_policy_presets))
         .route("/api/v1/rebalance/plan", post(plan_fresh_inflow))
@@ -210,23 +228,24 @@ async fn demo_summary(State(state): State<AppState>) -> Json<DemoSummary> {
     Json(state.core.demo_summary())
 }
 
-async fn get_fire_profile(State(state): State<AppState>) -> Result<Json<FireProfile>, StatusCode> {
-    state
-        .core
-        .get_fire_profile()
-        .map(Json)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-}
-
-async fn save_fire_profile(
+async fn get_workspace_snapshot(
     State(state): State<AppState>,
-    Json(profile): Json<FireProfile>,
-) -> Result<Json<FireProfile>, (StatusCode, String)> {
-    state
-        .core
-        .save_fire_profile(profile)
-        .map(Json)
-        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
+    Query(query): Query<WorkspaceSnapshotQuery>,
+) -> Result<Json<WorkspaceSnapshot>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || {
+        state
+            .core
+            .get_workspace_snapshot(&query.as_of, query.inflow_paise)
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal error".to_string(),
+        )
+    })?
+    .map(Json)
+    .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
 }
 
 async fn get_policy(State(state): State<AppState>) -> Result<Json<PolicyConfig>, StatusCode> {
@@ -306,10 +325,15 @@ async fn parse_cas_pdf(
     Json(req): Json<CasParseRequest>,
 ) -> Result<Json<portfolio_core::cas_parser::ParsedCasText>, (StatusCode, String)> {
     let bytes = decode_base64(&req.pdf_base64).map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
-    let password = req.password;
+    let password = Zeroizing::new(req.password);
     tokio::task::spawn_blocking(move || state.core.parse_cas_pdf(&bytes, &password))
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal error".to_string(),
+            )
+        })?
         .map(Json)
         .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
 }

@@ -3,15 +3,18 @@
   import { getAuthToken, isDesktopApp, setAuthToken } from './lib/desktop-api';
 
   let tokenInput = $state(getAuthToken());
+  let hasToken = $state(Boolean(getAuthToken()));
   let showTokenBar = $state(!isDesktopApp() && !getAuthToken());
   let authRequiredMsg = $state<string | null>(null);
   let zenMode = $state(false);
+  let reconnectKey = $state(0);
 
   function saveToken() {
     setAuthToken(tokenInput);
+    hasToken = Boolean(tokenInput.trim());
     showTokenBar = false;
     authRequiredMsg = null;
-    window.location.reload();
+    reconnectKey += 1;
   }
 
   function handleAuthRequired() {
@@ -37,13 +40,14 @@
             showTokenBar = !showTokenBar;
           }}
         >
-          {getAuthToken() ? 'API Token' : 'Set API Token'}
+          {hasToken ? 'API Token' : 'Set API Token'}
         </button>
       {/if}
       <button
         type="button"
         class="header-btn"
         class:zen-active={zenMode}
+        aria-pressed={zenMode}
         onclick={() => (zenMode = !zenMode)}
       >
         {zenMode ? 'Show Amounts' : 'Zen Blur'}
@@ -67,6 +71,7 @@
         </span>
       </div>
       <div class="token-controls">
+        <label class="sr-only" for="api-auth-token">Local API authentication token</label>
         <input
           id="api-auth-token"
           type="password"
@@ -79,7 +84,7 @@
   {/if}
 
   <main class="app-main">
-    <SetupRebalancePanel bind:zenMode onAuthRequired={handleAuthRequired} />
+    <SetupRebalancePanel bind:zenMode {reconnectKey} onAuthRequired={handleAuthRequired} />
   </main>
 </div>
 

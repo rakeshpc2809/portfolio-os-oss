@@ -2,6 +2,26 @@
  * Currency and financial number formatters (Indian Numbering System)
  */
 
+const currencyFormatterCache = new Map<string, Intl.NumberFormat>();
+
+/**
+ * Cached integer-paise currency formatter shared across all components.
+ */
+export function fmtMoney(paise: number, currency = 'INR', zenMode = false): string {
+  if (zenMode) return '••••••';
+  const code = currency || 'INR';
+  let nf = currencyFormatterCache.get(code);
+  if (!nf) {
+    nf = new Intl.NumberFormat('en-IN', {
+      style: 'currency',
+      currency: code,
+      maximumFractionDigits: 0
+    });
+    currencyFormatterCache.set(code, nf);
+  }
+  return nf.format(Math.round(paise) / 100);
+}
+
 export function formatINR(val: number | null | undefined, quietMode = false): string {
   if (quietMode) return '••••••••';
   if (val === null || val === undefined || isNaN(val)) return '₹ 0';
