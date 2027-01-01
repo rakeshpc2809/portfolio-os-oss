@@ -3,6 +3,27 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.7] - 2027-01-01
+
+### Added
+- **SIP Scenario Projector (`projector.rs` + `ProjectionsTab.svelte`):** Deterministic `i128` monthly compounding comparing Stop Now, Coast (`Stop After N Years`), Continue Current (auto-seeded from detected SIP), Annual Step-Up %, and Custom SIP across **Nominal**, **Today's ₹ (Real)**, and **Estimated Post-Tax** views with optional annual ₹1.25L March LTCG harvest step-up, `d3-scale`/`d3-shape` smooth curves, and `svelte/motion` `Spring` hover crosshair.
+- **Section 70 asymmetric loss set-off (`fifo.rs`):** Intra-head netting + STCL → non-112A LTCG → 112A LTCG before exemption; LTCL never offsets STCG; CFL carry-forward fields (`unabsorbed_stcl_paise`, `unabsorbed_ltcl_paise`) exposed in UI.
+- **Finance Act (No. 2) 2024 regime dispatch (`rebalance.rs`):** Pre/post-`2024-07-23` rate dispatch (`15%`/`10%` vs `20%`/`12.5%`), `₹1L` pre-FY25 vs `₹1.25L` FY25+ exemption, and configurable `marginal_slab_bps` (`0/5/10/15/20/30%`) selector in `BucketsTab.svelte`.
+- **Visual craft & offline typography:** Self-hosted `Host Grotesk Variable` (incl. `₹`) and `Atkinson Hyperlegible Mono` (Latin 400/600, `slashed-zero`) WOFF2 subsets; CVD-safe OKLCH tokens (`--bucket-legacy`, `--bucket-gold`, `--state-warn`); interactive Donut chart; animated Rebalance Waterfall; Section 112A ₹1.25L exemption gauge bar; `@lucide/svelte` icons; View Transitions API on tab switches.
+- **Unified root Cargo workspace:** Single `Cargo.toml` and `Cargo.lock` across `portfolio-core`, `portfolio-server`, and `src-tauri` (with `default-members` keeping `cargo test` fast without WebKitGTK).
+- **Supply chain & CI:** Pinned `rust-toolchain.toml` (`1.94.1`), MSRV `1.88` CI check, and SPDX SBOM generation (`portfolio-os-sbom.spdx.json`) in `release.yml`.
+
+### Fixed
+- Per-bucket trim budgets (`HashMap<String, i64>`) in `get_workspace_snapshot` and `build_trim_waterfall_for_buckets` preventing underweight/balanced bucket sells and cross-bucket oversells.
+- `plan_fresh_inflow` remainder sweep capped strictly at unmet deficits (no overshoot); `urgent = true` bypasses `taxable_trim_fraction_bps` dampening; `LossHarvest` guard uses Section 70 net fields; lowest gain/value ratio sorting inside taxable FIFO tiers.
+- Resilient oversell reconciliation diagnostics (`reconciliation_errors`) surfaced persistently in the UI and excluded from trim waterfall.
+- IST (`UTC+05:30`) FY rollover, exact multi-lot proceeds conservation, zero-gain LTCG lot deadlock fix, `min_trade_paise` / zero-unit sell guards, and negative-signed `SELL` CSV handling.
+- Underwater cost-basis preservation and Year 1 double-exemption fix in `projector.rs`, plus bounds validation in `PolicyConfig::validate()`.
+- Base64-encoded UTF-8 `x-cas-password-b64` header for non-ASCII CAS PDF passwords, `spawn_blocking` Tauri commands, raw binary CAS PDF IPC, `src-tauri` `[profile.release]`, `ureq` default-features trim, SQLite v2 indexes + `prepare_cached` + WAL tuning + filtered `load_nav_map`, and Dependabot root `/` Cargo entry.
+
+### Removed
+- Dormant `FireProfile` / `FireScenario` endpoints, `SpotlightCard.svelte`, and `CountUp.svelte`.
+
 ## [0.1.6] - 2026-12-31
 
 ### Fixed

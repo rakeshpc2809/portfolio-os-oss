@@ -103,7 +103,7 @@ gh attestation verify Portfolio.OS_0.1.6_amd64.deb -R rakeshpc2809/portfolio-os-
 
 ## Releases & Documentation
 
-- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.1.0`–`v0.1.6`).
+- [CHANGELOG.md](CHANGELOG.md) — Release history (`v0.1.0`–`v0.1.7`).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — System design and security boundaries.
 - [CONVENTIONS.md](CONVENTIONS.md) — Exact integer math, FIFO rules, and contributor invariants.
 - [docs/examples/](docs/examples/) — Optional reference YAML configs (Litestream, NSE holidays, sample SIP schedule).

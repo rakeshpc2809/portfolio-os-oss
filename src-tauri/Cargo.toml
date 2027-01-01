@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-portfolio-core = { version = "0.1.6", path = "../core-rs/portfolio-core" }
+portfolio-core = { version = "0.1.7", path = "../core-rs/portfolio-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
