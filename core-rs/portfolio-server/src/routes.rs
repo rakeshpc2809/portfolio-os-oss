@@ -186,6 +186,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/workspace-snapshot", get(get_workspace_snapshot))
         .route("/api/v1/policy", get(get_policy).put(save_policy))
         .route("/api/v1/policy/presets", get(get_policy_presets))
+        .route("/api/v1/projector/run", post(run_sip_projection))
         .route("/api/v1/rebalance/plan", post(plan_fresh_inflow))
         .route("/api/v1/rebalance/waterfall", post(build_trim_waterfall))
         .route(
@@ -269,6 +270,17 @@ async fn save_policy(
 
 async fn get_policy_presets(State(state): State<AppState>) -> Json<Vec<PolicyConfig>> {
     Json(state.core.get_policy_presets())
+}
+
+async fn run_sip_projection(
+    State(state): State<AppState>,
+    Json(req): Json<portfolio_core::projector::ProjectionRequest>,
+) -> Result<Json<portfolio_core::projector::ProjectionResult>, (StatusCode, String)> {
+    state
+        .core
+        .run_sip_projection(&req)
+        .map(Json)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
 }
 
 async fn plan_fresh_inflow(
