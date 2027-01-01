@@ -440,3 +440,58 @@ export async function getFifoTaxSummary(as_of_date: string): Promise<FifoTaxSumm
     `/api/v1/tax/fifo-summary?as_of=${encodeURIComponent(as_of_date)}`
   );
 }
+
+export type SipScenario =
+  | { id: string; label: string; kind: 'CONTINUE_CURRENT' }
+  | { id: string; label: string; kind: 'STOP_NOW' }
+  | { id: string; label: string; kind: 'STEP_UP'; annual_step_up_bps: number }
+  | { id: string; label: string; kind: 'STOP_AFTER_YEARS'; stop_after_years: number }
+  | {
+      id: string;
+      label: string;
+      kind: 'CUSTOM';
+      monthly_sip_paise: number;
+      annual_step_up_bps: number;
+    };
+
+export interface ProjectionRequest {
+  current_corpus_paise: number;
+  current_cost_basis_paise: number;
+  base_monthly_sip_paise: number;
+  horizon_years: number;
+  expected_cagr_bps: number;
+  inflation_bps: number;
+  annual_ltcg_harvest: boolean;
+  scenarios: SipScenario[];
+}
+
+export interface ProjectionYearPoint {
+  year: number;
+  invested_paise: number;
+  nominal_value_paise: number;
+  real_value_paise: number;
+  est_post_tax_value_paise: number;
+}
+
+export interface ScenarioProjection {
+  id: string;
+  label: string;
+  points: ProjectionYearPoint[];
+}
+
+export interface ProjectionResult {
+  horizon_years: number;
+  expected_cagr_bps: number;
+  inflation_bps: number;
+  annual_ltcg_harvest: boolean;
+  scenarios: ScenarioProjection[];
+}
+
+export async function runSipProjection(req: ProjectionRequest): Promise<ProjectionResult> {
+  const tauri = getTauri();
+  if (tauri) return tauri.invoke<ProjectionResult>('run_sip_projection', { req });
+  return httpJson<ProjectionResult>('/api/v1/projector/run', {
+    method: 'POST',
+    body: JSON.stringify(req)
+  });
+}

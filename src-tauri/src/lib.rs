@@ -36,6 +36,14 @@ fn get_policy_presets(core: State<'_, PortfolioCore>) -> Vec<PolicyConfig> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
+fn run_sip_projection(
+    core: State<'_, PortfolioCore>,
+    req: portfolio_core::projector::ProjectionRequest,
+) -> Result<portfolio_core::projector::ProjectionResult, String> {
+    core.run_sip_projection(&req)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 async fn get_workspace_snapshot(
     core: State<'_, PortfolioCore>,
     as_of_date: String,
@@ -202,6 +210,7 @@ pub fn run() {
             get_policy,
             save_policy,
             get_policy_presets,
+            run_sip_projection,
             get_workspace_snapshot,
             plan_fresh_inflow,
             build_trim_waterfall,

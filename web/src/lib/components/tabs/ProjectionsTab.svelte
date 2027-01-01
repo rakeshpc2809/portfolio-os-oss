@@ -1,0 +1,396 @@
+<script lang="ts">
+  import {
+    runSipProjection,
+    type ProjectionResult,
+    type SipScenario
+  } from '../../desktop-api';
+  import { fmtMoney as formatCachedMoney } from '../../formatters';
+
+  interface Props {
+    initialCorpusPaise: number;
+    initialCostBasisPaise: number;
+    detectedMonthlySipPaise: number;
+    currency?: string;
+    zenMode?: boolean;
+  }
+
+  type ViewMode = 'nominal' | 'real' | 'post_tax';
+
+  const COLORS = [
+    'var(--bucket-legacy)',
+    'var(--bucket-gold)',
+    'var(--bucket-core)',
+    'var(--bucket-liquid)',
+    'var(--bucket-satellite)'
+  ];
+
+  let {
+    initialCorpusPaise,
+    initialCostBasisPaise,
+    detectedMonthlySipPaise,
+    currency = 'INR',
+    zenMode = false
+  }: Props = $props();
+
+  let horizonYears = $state(15);
+  let cagrPct = $state(12);
+  let inflationPct = $state(6);
+  let monthlySipInr = $state(0);
+  let stepUpPct = $state(10);
+  let coastStopYears = $state(5);
+  let customSipInr = $state(50000);
+  let annualHarvest = $state(true);
+  let viewMode = $state<ViewMode>('post_tax');
+  let result = $state<ProjectionResult | null>(null);
+  let errorMsg = $state<string | null>(null);
+  let seeded = false;
+
+  const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
+
+  $effect(() => {
+    if (!seeded && detectedMonthlySipPaise > 0) {
+      monthlySipInr = Math.round(detectedMonthlySipPaise / 100);
+      seeded = true;
+    } else if (!seeded && monthlySipInr === 0) {
+      monthlySipInr = 25000;
+      seeded = true;
+    }
+  });
+
+  function valueOf(pt: {
+    nominal_value_paise: number;
+    real_value_paise: number;
+    est_post_tax_value_paise: number;
+  }): number {
+    if (viewMode === 'real') return pt.real_value_paise;
+    if (viewMode === 'post_tax') return pt.est_post_tax_value_paise;
+    return pt.nominal_value_paise;
+  }
+
+  let reqSeq = 0;
+  async function compute() {
+    const seq = ++reqSeq;
+    errorMsg = null;
+    const scenarios: SipScenario[] = [
+      { id: 'stop_now', label: 'Stop SIP Now', kind: 'STOP_NOW' },
+      {
+        id: 'coast',
+        label: `Stop After ${coastStopYears}Y`,
+        kind: 'STOP_AFTER_YEARS',
+        stop_after_years: Math.max(0, Math.min(horizonYears, coastStopYears))
+      },
+      { id: 'continue', label: 'Continue Current', kind: 'CONTINUE_CURRENT' },
+      {
+        id: 'step_up',
+        label: `Step-Up ${stepUpPct}%/yr`,
+        kind: 'STEP_UP',
+        annual_step_up_bps: Math.round(stepUpPct * 100)
+      },
+      {
+        id: 'custom',
+        label: `Custom ₹${Math.round(customSipInr / 1000)}k`,
+        kind: 'CUSTOM',
+        monthly_sip_paise: Math.max(0, Math.round(customSipInr * 100)),
+        annual_step_up_bps: 0
+      }
+    ];
+    try {
+      const next = await runSipProjection({
+        current_corpus_paise: Math.max(0, initialCorpusPaise),
+        current_cost_basis_paise: Math.max(0, initialCostBasisPaise),
+        base_monthly_sip_paise: Math.max(0, Math.round(monthlySipInr * 100)),
+        horizon_years: Math.max(1, Math.min(40, horizonYears)),
+        expected_cagr_bps: Math.max(0, Math.min(4000, Math.round(cagrPct * 100))),
+        inflation_bps: Math.max(0, Math.min(2000, Math.round(inflationPct * 100))),
+        annual_ltcg_harvest: annualHarvest,
+        scenarios
+      });
+      if (seq === reqSeq) result = next;
+    } catch (err) {
+      if (seq === reqSeq) errorMsg = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  $effect(() => {
+    void initialCorpusPaise;
+    void initialCostBasisPaise;
+    void horizonYears;
+    void cagrPct;
+    void inflationPct;
+    void monthlySipInr;
+    void stepUpPct;
+    void coastStopYears;
+    void customSipInr;
+    void annualHarvest;
+    void compute();
+  });
+
+  const W = 640;
+  const H = 220;
+  const PAD_X = 48;
+  const PAD_Y = 18;
+
+  const chart = $derived.by(() => {
+    if (!result || result.scenarios.length === 0) return null;
+    const maxY = Math.max(
+      1,
+      ...result.scenarios.flatMap((s) => s.points.map((p) => valueOf(p)))
+    );
+    const maxX = Math.max(1, result.horizon_years);
+    const sx = (yr: number) => PAD_X + (yr / maxX) * (W - PAD_X - 16);
+    const sy = (val: number) => H - PAD_Y - (val / maxY) * (H - PAD_Y * 2);
+    const lines = result.scenarios.map((s, idx) => ({
+      id: s.id,
+      label: s.label,
+      color: COLORS[idx % COLORS.length],
+      d: s.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.year).toFixed(1)},${sy(valueOf(p)).toFixed(1)}`).join(' ')
+    }));
+    const gridYs = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
+      y: sy(maxY * t),
+      val: Math.round(maxY * t)
+    }));
+    return { lines, gridYs, maxY };
+  });
+
+  const milestones = $derived.by(() => {
+    if (!result) return [];
+    const targets = [5, 10, 15, 20, result.horizon_years].filter(
+      (y, i, arr) => y <= result!.horizon_years && arr.indexOf(y) === i
+    );
+    return targets.sort((a, b) => a - b);
+  });
+</script>
+
+<div class="proj-wrap">
+  <div class="card">
+    <div class="card-head-row">
+      <div>
+        <h3>SIP Scenario Projector</h3>
+        <p class="subtitle">
+          Deterministic monthly compounding seeded from your live corpus &amp; cost basis (incl. 4% cess, excl. surcharge).
+        </p>
+      </div>
+      <div class="mode-pills" role="group" aria-label="Projection value mode">
+        <button type="button" class="chip" class:chip-active={viewMode === 'nominal'} onclick={() => (viewMode = 'nominal')}>
+          Nominal
+        </button>
+        <button type="button" class="chip" class:chip-active={viewMode === 'real'} onclick={() => (viewMode = 'real')}>
+          Today's ₹
+        </button>
+        <button type="button" class="chip" class:chip-active={viewMode === 'post_tax'} onclick={() => (viewMode = 'post_tax')}>
+          Post-Tax (est.)
+        </button>
+      </div>
+    </div>
+
+    <div class="controls-grid">
+      <label class="ctrl">
+        <span>Horizon (years)</span>
+        <input type="number" min="1" max="40" bind:value={horizonYears} />
+      </label>
+      <label class="ctrl">
+        <span>Expected CAGR %</span>
+        <input type="number" min="0" max="40" step="0.5" bind:value={cagrPct} />
+      </label>
+      <label class="ctrl">
+        <span>Inflation %</span>
+        <input type="number" min="0" max="20" step="0.5" bind:value={inflationPct} />
+      </label>
+      <label class="ctrl">
+        <span>Current SIP (₹/mo)</span>
+        <input type="number" min="0" step="1000" bind:value={monthlySipInr} />
+      </label>
+      <label class="ctrl">
+        <span>Step-Up %/yr</span>
+        <input type="number" min="0" max="50" step="1" bind:value={stepUpPct} />
+      </label>
+      <label class="ctrl">
+        <span>Coast Stop After (Y)</span>
+        <input type="number" min="0" max="40" bind:value={coastStopYears} />
+      </label>
+      <label class="ctrl">
+        <span>Custom SIP (₹/mo)</span>
+        <input type="number" min="0" step="1000" bind:value={customSipInr} />
+      </label>
+      <label class="ctrl check-ctrl">
+        <input type="checkbox" bind:checked={annualHarvest} />
+        <span>Annual ₹1.25L March LTCG harvest</span>
+      </label>
+    </div>
+
+    {#if errorMsg}
+      <div class="alert alert-error" role="alert">{errorMsg}</div>
+    {/if}
+
+    {#if chart}
+      <div class="chart-box">
+        <svg viewBox="0 0 {W} {H}" class="proj-svg" role="img" aria-label="SIP scenario projection chart">
+          {#each chart.gridYs as g (g.y)}
+            <line x1={PAD_X} x2={W - 16} y1={g.y} y2={g.y} class="grid-line" />
+          {/each}
+          {#each chart.lines as line (line.id)}
+            <path d={line.d} fill="none" stroke={line.color} stroke-width="2.2" stroke-linecap="round" />
+          {/each}
+        </svg>
+        <div class="legend">
+          {#each chart.lines as line (line.id)}
+            <span class="legend-item">
+              <span class="swatch" style="background: {line.color}"></span>
+              {line.label}
+            </span>
+          {/each}
+        </div>
+      </div>
+    {/if}
+  </div>
+
+  {#if result && milestones.length > 0}
+    <div class="card">
+      <h4>Milestone Comparison</h4>
+      <div class="table-wrap">
+        <table class="ms-table">
+          <thead>
+            <tr>
+              <th>Scenario</th>
+              {#each milestones as yr (yr)}
+                <th class="num">{yr}Y</th>
+              {/each}
+              <th class="num">Total Invested</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each result.scenarios as scen, i (scen.id)}
+              {@const lastPt = scen.points[scen.points.length - 1]}
+              <tr>
+                <td>
+                  <span class="swatch" style="background: {COLORS[i % COLORS.length]}"></span>
+                  {scen.label}
+                </td>
+                {#each milestones as yr (yr)}
+                  {@const pt = scen.points.find((p) => p.year === yr)}
+                  <td class="num tnum" data-sensitive="currency">
+                    {pt ? fmtMoney(valueOf(pt)) : '—'}
+                  </td>
+                {/each}
+                <td class="num tnum muted" data-sensitive="currency">
+                  {lastPt ? fmtMoney(lastPt.invested_paise) : '—'}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .proj-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+  .mode-pills {
+    display: flex;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+  .chip {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hair);
+    color: var(--ink-secondary);
+    border-radius: var(--radius-pill);
+    padding: 0.3rem 0.7rem;
+    font-size: 0.78rem;
+  }
+  .chip-active {
+    background: var(--state-action-soft);
+    border-color: var(--state-action);
+    color: var(--ink-primary);
+  }
+  .controls-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.7rem;
+    margin: 0.75rem 0 1rem;
+  }
+  .ctrl {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.78rem;
+    color: var(--ink-secondary);
+  }
+  .ctrl input[type='number'] {
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-input);
+    color: var(--ink-primary);
+    border-radius: var(--radius-sm);
+    padding: 0.4rem 0.55rem;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .check-ctrl {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.45rem;
+    align-self: end;
+    padding-bottom: 0.4rem;
+  }
+  .chart-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+  .proj-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+  }
+  .grid-line {
+    stroke: var(--border-hair);
+    stroke-width: 1;
+    stroke-dasharray: 3 4;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.85rem;
+    font-size: 0.78rem;
+    color: var(--ink-secondary);
+  }
+  .legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+  .swatch {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    margin-right: 0.25rem;
+    vertical-align: middle;
+  }
+  .table-wrap {
+    overflow-x: auto;
+  }
+  .ms-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+  }
+  .ms-table th,
+  .ms-table td {
+    padding: 0.55rem 0.65rem;
+    border-bottom: 1px solid var(--border-hair);
+    text-align: left;
+  }
+  .ms-table th.num,
+  .ms-table td.num {
+    text-align: right;
+  }
+  .muted {
+    color: var(--ink-muted);
+  }
+</style>

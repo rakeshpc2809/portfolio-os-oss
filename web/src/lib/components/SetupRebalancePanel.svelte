@@ -4,6 +4,7 @@
   import BucketsTab from './tabs/BucketsTab.svelte';
   import ImportTab from './tabs/ImportTab.svelte';
   import TaxLotsTab from './tabs/TaxLotsTab.svelte';
+  import ProjectionsTab from './tabs/ProjectionsTab.svelte';
   import {
     computeRealValuations,
     detectRecurringSip,
@@ -39,7 +40,7 @@
     type ParsedCasText
   } from '../desktop-api';
 
-  type WorkspaceTab = 'overview' | 'buckets' | 'import' | 'tax';
+  type WorkspaceTab = 'overview' | 'buckets' | 'import' | 'tax' | 'projections';
 
   const PALETTE = [
     'var(--bucket-core)',
@@ -436,7 +437,7 @@
     }
   }
 
-  const TAB_ORDER: WorkspaceTab[] = ['overview', 'buckets', 'import', 'tax'];
+  const TAB_ORDER: WorkspaceTab[] = ['overview', 'buckets', 'import', 'tax', 'projections'];
   function handleTabKeydown(e: KeyboardEvent, idx: number) {
     let next = idx;
     if (e.key === 'ArrowRight') next = (idx + 1) % TAB_ORDER.length;
@@ -540,6 +541,20 @@
     >
       Tax Lots (FIFO)
     </button>
+    <button
+      id="tab-projections"
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'projections'}
+      aria-controls="panel-projections"
+      tabindex={activeTab === 'projections' ? 0 : -1}
+      class="tab"
+      class:tab-active={activeTab === 'projections'}
+      onclick={() => (activeTab = 'projections')}
+      onkeydown={(e) => handleTabKeydown(e, 4)}
+    >
+      Projections
+    </button>
   </div>
 
   {#if errorMessage}
@@ -604,6 +619,15 @@
       {:else}
         <div class="card"><p class="subtitle">Tax summary unavailable — check the alert above or import transactions first.</p></div>
       {/if}
+    </div>
+    <div id="panel-projections" role="tabpanel" aria-labelledby="tab-projections" hidden={activeTab !== 'projections'}>
+      <ProjectionsTab
+        initialCorpusPaise={fifoSummary?.total_current_value_paise ?? 0}
+        initialCostBasisPaise={fifoSummary?.total_invested_paise ?? 0}
+        detectedMonthlySipPaise={detectedSip.totalMonthlyPaise}
+        currency={policy?.base_currency || 'INR'}
+        {zenMode}
+      />
     </div>
   {/if}
 </section>

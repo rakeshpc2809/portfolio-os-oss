@@ -6,6 +6,7 @@ pub mod fifo;
 pub mod models;
 pub mod nav;
 pub mod policy;
+pub mod projector;
 pub mod rebalance;
 
 use std::path::Path;
@@ -77,6 +78,13 @@ impl PortfolioCore {
 
     pub fn get_policy_presets(&self) -> Vec<PolicyConfig> {
         PolicyConfig::all_presets()
+    }
+
+    pub fn run_sip_projection(
+        &self,
+        req: &projector::ProjectionRequest,
+    ) -> Result<projector::ProjectionResult, String> {
+        projector::run_sip_projection(req)
     }
 
     pub fn get_workspace_snapshot(
