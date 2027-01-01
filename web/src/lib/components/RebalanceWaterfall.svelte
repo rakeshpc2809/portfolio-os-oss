@@ -197,22 +197,23 @@
   .wf-after {
     position: absolute;
     inset: 0 auto 0 0;
-    background: #73dac6;
-    opacity: 0.65;
+    background: var(--state-ok);
+    transition: width 220ms var(--ease-snappy);
   }
   .wf-target {
     position: absolute;
     top: 0;
     bottom: 0;
     width: 2px;
-    background: #e0af68;
+    background: var(--state-warn);
   }
   .wf-caption {
     font-size: 0.75rem;
-    opacity: 0.85;
+    color: var(--ink-secondary);
+    font-variant-numeric: tabular-nums;
   }
   .wf-target-label {
-    opacity: 0.65;
+    color: var(--ink-muted);
     margin-left: 0.25rem;
   }
   .pill {
@@ -223,31 +224,31 @@
     font-weight: 600;
   }
   .pill-buy {
-    background: rgba(115, 218, 198, 0.18);
-    color: #73dac6;
+    background: var(--state-ok-soft);
+    color: var(--state-ok);
   }
   .pill-sell {
-    background: rgba(224, 175, 104, 0.18);
-    color: #e0af68;
+    background: var(--state-warn-soft);
+    color: var(--state-warn);
   }
   .pill-hold {
-    background: rgba(255, 255, 255, 0.08);
-    opacity: 0.8;
+    background: color-mix(in oklch, var(--ink-primary) 8%, transparent);
+    color: var(--ink-secondary);
   }
   .wf-delta {
     text-align: right;
     font-size: 0.82rem;
     font-variant-numeric: tabular-nums;
-    opacity: 0.8;
+    color: var(--ink-secondary);
   }
   .delta-up {
-    color: #73dac6;
+    color: var(--state-ok);
     font-weight: 600;
   }
   .delta-down {
-    color: #e0af68;
+    color: var(--state-warn);
   }
-  @media (max-width: 680px) {
+  @container (max-width: 560px) {
     .wf-row {
       grid-template-columns: 1fr 1fr;
     }

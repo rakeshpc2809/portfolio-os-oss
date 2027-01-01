@@ -18,14 +18,21 @@
     border: 0;
   }
 
-  /* Tabular figures for non-jittering financial metrics */
+  /* Tabular figures & slashed-zero for non-jittering financial metrics and ISINs */
   .tnum, .num, .figure, td.num, [data-tnum] {
     font-feature-settings: "tnum" 1;
-    font-variant-numeric: tabular-nums;
+    font-variant-numeric: tabular-nums lining-nums;
   }
 
   .mono {
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums slashed-zero;
+    letter-spacing: -0.01em;
+  }
+
+  /* Crisp 1px OLED top inner highlight on cards */
+  .card {
+    box-shadow: var(--shadow-card);
   }
 
   /* Restrained console scrollbar */

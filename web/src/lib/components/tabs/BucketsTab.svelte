@@ -184,6 +184,23 @@
     <span class:sum-bad={activeTargetSumBps !== 10000}>
       Active target sum: {fmtPct(activeTargetSumBps)} (must be 100.0%)
     </span>
+    <label class="inline-field">
+      Tax Slab
+      <select
+        aria-label="Marginal income tax slab"
+        value={policy.triggers.marginal_slab_bps ?? 3000}
+        onchange={(e) => {
+          policy.triggers.marginal_slab_bps = Number((e.currentTarget as HTMLSelectElement).value);
+        }}
+      >
+        <option value={0}>0%</option>
+        <option value={500}>5%</option>
+        <option value={1000}>10%</option>
+        <option value={1500}>15%</option>
+        <option value={2000}>20%</option>
+        <option value={3000}>30%</option>
+      </select>
+    </label>
     <button
       type="button"
       class="btn-primary"

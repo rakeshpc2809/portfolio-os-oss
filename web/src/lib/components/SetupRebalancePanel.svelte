@@ -441,6 +441,23 @@
   }
 
   const TAB_ORDER: WorkspaceTab[] = ['overview', 'buckets', 'import', 'tax', 'projections'];
+  function switchTab(nextTab: WorkspaceTab) {
+    if (activeTab === nextTab) return;
+    const apply = () => {
+      activeTab = nextTab;
+      if (nextTab === 'overview') void refreshPlan();
+    };
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const doc = document as Document & { startViewTransition?: (cb: () => void) => unknown };
+    if (!reduceMotion && typeof doc.startViewTransition === 'function') {
+      doc.startViewTransition(apply);
+    } else {
+      apply();
+    }
+  }
+
   function handleTabKeydown(e: KeyboardEvent, idx: number) {
     let next = idx;
     if (e.key === 'ArrowRight') next = (idx + 1) % TAB_ORDER.length;
@@ -449,8 +466,7 @@
     else if (e.key === 'End') next = TAB_ORDER.length - 1;
     else return;
     e.preventDefault();
-    activeTab = TAB_ORDER[next];
-    if (activeTab === 'overview') void refreshPlan();
+    switchTab(TAB_ORDER[next]);
   }
 
   let lastReconnectKey = 0;
@@ -494,7 +510,7 @@
       tabindex={activeTab === 'overview' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'overview'}
-      onclick={() => { activeTab = 'overview'; refreshPlan(); }}
+      onclick={() => switchTab('overview')}
       onkeydown={(e) => handleTabKeydown(e, 0)}
     >
       Overview
@@ -508,7 +524,7 @@
       tabindex={activeTab === 'buckets' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'buckets'}
-      onclick={() => (activeTab = 'buckets')}
+      onclick={() => switchTab('buckets')}
       onkeydown={(e) => handleTabKeydown(e, 1)}
     >
       Buckets &amp; Schemes
@@ -525,7 +541,7 @@
       tabindex={activeTab === 'import' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'import'}
-      onclick={() => (activeTab = 'import')}
+      onclick={() => switchTab('import')}
       onkeydown={(e) => handleTabKeydown(e, 2)}
     >
       Import
@@ -539,7 +555,7 @@
       tabindex={activeTab === 'tax' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'tax'}
-      onclick={() => (activeTab = 'tax')}
+      onclick={() => switchTab('tax')}
       onkeydown={(e) => handleTabKeydown(e, 3)}
     >
       Tax Lots (FIFO)
@@ -553,7 +569,7 @@
       tabindex={activeTab === 'projections' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'projections'}
-      onclick={() => (activeTab = 'projections')}
+      onclick={() => switchTab('projections')}
       onkeydown={(e) => handleTabKeydown(e, 4)}
     >
       Projections
