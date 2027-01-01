@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { scaleLinear } from 'd3-scale';
+  import { line as d3Line, curveMonotoneX } from 'd3-shape';
+  import { Spring } from 'svelte/motion';
   import {
     runSipProjection,
     type ProjectionResult,
@@ -43,10 +46,19 @@
   let viewMode = $state<ViewMode>('post_tax');
   let result = $state<ProjectionResult | null>(null);
   let errorMsg = $state<string | null>(null);
+  let hoveredYear = $state<number | null>(null);
   let seededFromSip = false;
+
+  const crosshairX = new Spring(48, { stiffness: 0.25, damping: 0.72 });
 
   const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
   const safeNum = (v: number, fallback: number) => (Number.isFinite(v) ? v : fallback);
+  const fmtCompact = (paise: number) => {
+    if (zenMode) return '••';
+    if (paise >= 1_000_000_000) return `₹${(paise / 1_000_000_000).toFixed(1)}Cr`;
+    if (paise >= 10_000_000) return `₹${Math.round(paise / 10_000_000)}L`;
+    return `₹${Math.round(paise / 100_000)}k`;
+  };
 
   $effect(() => {
     if (!seededFromSip && detectedMonthlySipPaise > 0) {
@@ -137,10 +149,12 @@
     }, 60);
   });
 
-  const W = 640;
-  const H = 220;
-  const PAD_X = 48;
-  const PAD_Y = 18;
+  const W = 680;
+  const H = 240;
+  const PAD_L = 56;
+  const PAD_R = 20;
+  const PAD_T = 18;
+  const PAD_B = 28;
 
   const chart = $derived.by(() => {
     if (!result || result.scenarios.length === 0) return null;
@@ -148,21 +162,36 @@
       1,
       ...result.scenarios.flatMap((s) => s.points.map((p) => valueOf(p)))
     );
-    const maxX = Math.max(1, result.horizon_years);
-    const sx = (yr: number) => PAD_X + (yr / maxX) * (W - PAD_X - 16);
-    const sy = (val: number) => H - PAD_Y - (val / maxY) * (H - PAD_Y * 2);
+    const xScale = scaleLinear().domain([0, Math.max(1, result.horizon_years)]).range([PAD_L, W - PAD_R]);
+    const yScale = scaleLinear().domain([0, maxY]).nice(4).range([H - PAD_B, PAD_T]);
+    const pathGen = d3Line<{ year: number; v: number }>()
+      .x((d) => xScale(d.year))
+      .y((d) => yScale(d.v))
+      .curve(curveMonotoneX);
+
     const lines = result.scenarios.map((s, idx) => ({
       id: s.id,
       label: s.label,
       color: COLORS[idx % COLORS.length],
-      d: s.points.map((p, i) => `${i === 0 ? 'M' : 'L'}${sx(p.year).toFixed(1)},${sy(valueOf(p)).toFixed(1)}`).join(' ')
+      d: pathGen(s.points.map((p) => ({ year: p.year, v: valueOf(p) }))) ?? ''
     }));
-    const gridYs = [0, 0.25, 0.5, 0.75, 1].map((t) => ({
-      y: sy(maxY * t),
-      val: Math.round(maxY * t)
+    const yTicks = yScale.ticks(4).map((val) => ({ y: yScale(val), label: fmtCompact(val) }));
+    const xTicks = xScale.ticks(Math.min(6, result.horizon_years)).map((yr) => ({
+      x: xScale(yr),
+      label: `${Math.round(yr)}Y`
     }));
-    return { lines, gridYs, maxY };
+    return { lines, yTicks, xTicks, xScale, yScale };
   });
+
+  function handlePointerMove(e: PointerEvent) {
+    if (!chart || !result) return;
+    const rect = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
+    const svgX = ((e.clientX - rect.left) / rect.width) * W;
+    const rawYear = chart.xScale.invert(svgX);
+    const clamped = Math.max(0, Math.min(result.horizon_years, Math.round(rawYear)));
+    hoveredYear = clamped;
+    crosshairX.target = chart.xScale(clamped);
+  }
 
   const milestones = $derived.by(() => {
     if (!result) return [];
@@ -179,7 +208,7 @@
       <div>
         <h3>SIP Scenario Projector</h3>
         <p class="subtitle">
-          Deterministic monthly compounding seeded from your live corpus &amp; cost basis (incl. 4% cess, excl. surcharge).
+          Smooth monthly compounding seeded from your live corpus &amp; cost basis (incl. 4% cess, excl. surcharge).
         </p>
       </div>
       <div class="mode-pills" role="group" aria-label="Projection value mode">
@@ -236,27 +265,67 @@
 
     {#if chart}
       <div class="chart-box">
-        <svg viewBox="0 0 {W} {H}" class="proj-svg" role="img" aria-label="SIP scenario projection chart">
-          {#each chart.gridYs as g (g.y)}
-            <line x1={PAD_X} x2={W - 16} y1={g.y} y2={g.y} class="grid-line" />
-            <text x={PAD_X - 6} y={g.y + 3} text-anchor="end" class="axis-label" data-sensitive="currency">
-              {zenMode ? '••' : g.val >= 1_000_000_000 ? `${(g.val / 1_000_000_000).toFixed(1)}Cr` : `${Math.round(g.val / 10_000_000)}L`}
+        <svg
+          viewBox="0 0 {W} {H}"
+          class="proj-svg"
+          role="img"
+          aria-label="SIP scenario projection chart"
+          onpointermove={handlePointerMove}
+          onpointerleave={() => (hoveredYear = null)}
+        >
+          {#each chart.yTicks as g (g.y)}
+            <line x1={PAD_L} x2={W - PAD_R} y1={g.y} y2={g.y} class="grid-line" />
+            <text x={PAD_L - 8} y={g.y + 3} text-anchor="end" class="axis-label" data-sensitive="currency">
+              {g.label}
             </text>
           {/each}
-          <text x={PAD_X} y={H - 3} class="axis-label">0Y</text>
-          <text x={W - 16} y={H - 3} text-anchor="end" class="axis-label">{result?.horizon_years ?? horizonYears}Y</text>
+          {#each chart.xTicks as x (x.x)}
+            <text x={x.x} y={H - 8} text-anchor="middle" class="axis-label">{x.label}</text>
+          {/each}
           {#each chart.lines as line (line.id)}
             <path d={line.d} fill="none" stroke={line.color} stroke-width="2.2" stroke-linecap="round" />
           {/each}
+          {#if hoveredYear !== null}
+            <line x1={crosshairX.current} x2={crosshairX.current} y1={PAD_T} y2={H - PAD_B} class="crosshair" />
+            {#each result?.scenarios ?? [] as s, idx (s.id)}
+              {@const pt = s.points.find((p) => p.year === hoveredYear)}
+              {#if pt}
+                <circle
+                  cx={crosshairX.current}
+                  cy={chart.yScale(valueOf(pt))}
+                  r="4"
+                  fill={COLORS[idx % COLORS.length]}
+                  stroke="var(--bg-canvas)"
+                  stroke-width="1.5"
+                />
+              {/if}
+            {/each}
+          {/if}
         </svg>
-        <div class="legend">
-          {#each chart.lines as line (line.id)}
-            <span class="legend-item">
-              <span class="swatch" style="background: {line.color}"></span>
-              {line.label}
-            </span>
-          {/each}
-        </div>
+
+        {#if hoveredYear !== null && result}
+          <div class="hover-strip tnum" role="status">
+            <strong>Year {hoveredYear}:</strong>
+            {#each result.scenarios as s, idx (s.id)}
+              {@const pt = s.points.find((p) => p.year === hoveredYear)}
+              {#if pt}
+                <span class="hover-item">
+                  <span class="swatch" style="background: {COLORS[idx % COLORS.length]}"></span>
+                  {s.label}: <strong data-sensitive="currency">{fmtMoney(valueOf(pt))}</strong>
+                </span>
+              {/if}
+            {/each}
+          </div>
+        {:else}
+          <div class="legend">
+            {#each chart.lines as line (line.id)}
+              <span class="legend-item">
+                <span class="swatch" style="background: {line.color}"></span>
+                {line.label}
+              </span>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
   </div>
@@ -363,25 +432,40 @@
     width: 100%;
     height: auto;
     display: block;
+    cursor: crosshair;
   }
   .grid-line {
     stroke: var(--border-hair);
     stroke-width: 1;
     stroke-dasharray: 3 4;
   }
+  .crosshair {
+    stroke: var(--ink-muted);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+  }
   .axis-label {
     fill: var(--ink-muted);
-    font-size: 9px;
+    font-size: 9.5px;
     font-family: var(--font-mono);
   }
-  .legend {
+  .legend,
+  .hover-strip {
     display: flex;
     flex-wrap: wrap;
     gap: 0.85rem;
     font-size: 0.78rem;
     color: var(--ink-secondary);
+    align-items: center;
   }
-  .legend-item {
+  .hover-strip {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-hair);
+    border-radius: var(--radius-sm);
+    padding: 0.4rem 0.65rem;
+  }
+  .legend-item,
+  .hover-item {
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;

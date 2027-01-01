@@ -71,6 +71,11 @@
     });
   });
 
+  let hoveredBucketId = $state<string | null>(null);
+  const hoveredSeg = $derived(
+    hoveredBucketId ? (donutSegments.find((s) => s.id === hoveredBucketId) ?? null) : null
+  );
+
   const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
 </script>
 
@@ -177,26 +182,52 @@
       </div>
       <div class="donut-layout">
         <svg viewBox="0 0 110 110" class="donut-svg" role="img" aria-label="Bucket allocation ring chart">
-          <circle cx="55" cy="55" r="40" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="14" />
+          <circle cx="55" cy="55" r="40" fill="none" stroke="color-mix(in oklch, var(--ink-primary) 8%, transparent)" stroke-width="14" />
           {#each donutSegments as seg (seg.id)}
+            {@const active = hoveredBucketId === seg.id}
+            {@const dimmed = hoveredBucketId !== null && !active}
             <circle
               cx="55"
               cy="55"
               r="40"
               fill="none"
               stroke={seg.color}
-              stroke-width="14"
+              stroke-width={active ? 17 : 14}
               stroke-dasharray={seg.dasharray}
               stroke-dashoffset={seg.dashoffset}
               transform="rotate(-90 55 55)"
+              class="donut-arc"
+              style="opacity: {dimmed ? 0.35 : 1}; cursor: pointer;"
+              role="presentation"
+              onpointerenter={() => (hoveredBucketId = seg.id)}
+              onpointerleave={() => (hoveredBucketId = null)}
             />
           {/each}
-          <text x="55" y="52" text-anchor="middle" class="donut-center-label">Buckets</text>
-          <text x="55" y="66" text-anchor="middle" class="donut-center-count">{rows.length}</text>
+          {#if hoveredSeg}
+            <text x="55" y="51" text-anchor="middle" class="donut-center-label">
+              {hoveredSeg.pct}% / {hoveredSeg.targetPct}%
+            </text>
+            <text
+              x="55"
+              y="66"
+              text-anchor="middle"
+              class="donut-center-count tnum"
+              style="fill: {hoveredSeg.deltaBps > 0 ? 'var(--state-warn)' : 'var(--state-ok)'}"
+            >
+              {hoveredSeg.deltaBps > 0 ? '+' : ''}{(hoveredSeg.deltaBps / 100).toFixed(1)}%
+            </text>
+          {:else}
+            <text x="55" y="52" text-anchor="middle" class="donut-center-label">Buckets</text>
+            <text x="55" y="66" text-anchor="middle" class="donut-center-count tnum">{rows.length}</text>
+          {/if}
         </svg>
-        <ul class="donut-legend">
+        <ul class="donut-legend tnum">
           {#each donutSegments as seg (seg.id)}
-            <li>
+            <li
+              class:leg-active={hoveredBucketId === seg.id}
+              onpointerenter={() => (hoveredBucketId = seg.id)}
+              onpointerleave={() => (hoveredBucketId = null)}
+            >
               <i class="swatch" style="background: {seg.color}"></i>
               <span class="leg-name">{seg.name}</span>
               <span class="leg-pct">
@@ -230,7 +261,19 @@
     background: var(--bg-surface);
     border: 1px solid var(--border-hair);
     border-radius: var(--radius-md);
+    box-shadow: var(--shadow-card);
     transition: border-color var(--dur-micro) ease;
+  }
+  .donut-arc {
+    transition: stroke-width var(--dur-short) var(--ease-snappy), opacity var(--dur-short) ease;
+  }
+  .donut-legend li {
+    border-radius: var(--radius-xs);
+    padding: 0.15rem 0.3rem;
+    transition: background-color var(--dur-micro) ease;
+  }
+  .donut-legend li.leg-active {
+    background: color-mix(in oklch, var(--ink-primary) 6%, transparent);
   }
   .kpi-box:hover {
     border-color: var(--border-strong);

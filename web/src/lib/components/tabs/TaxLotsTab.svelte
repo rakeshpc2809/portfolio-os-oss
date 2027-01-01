@@ -1,5 +1,7 @@
 <script lang="ts">
-  import { fmtCurrency, fmtUnits, type GroupedTaxLot } from '../../state/portfolio-helpers';
+  import { ChevronDown, ChevronRight } from '@lucide/svelte';
+  import { fmtUnits, type GroupedTaxLot } from '../../state/portfolio-helpers';
+  import { fmtMoney as formatCachedMoney } from '../../formatters';
   import type { FifoTaxSummary } from '../../desktop-api';
 
   interface Props {
@@ -12,8 +14,26 @@
   let { fifoSummary, groupedTaxLots, currency, zenMode }: Props = $props();
 
   let expandedGroups = $state<Record<string, boolean>>({});
-  const fmtMoney = (paise: number) => fmtCurrency(paise, currency, zenMode);
+  const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
   const fmtQty = (micros: number) => fmtUnits(micros, zenMode);
+
+  const exemptionLimit = $derived(Math.max(1, fifoSummary.exemption_limit_paise));
+  const usedPct = $derived(
+    Math.min(100, Math.max(0, (fifoSummary.exemption_used_paise / exemptionLimit) * 100))
+  );
+  const harvestableOpenLtcgPaise = $derived(
+    fifoSummary.open_lots
+      .filter((l) => l.is_ltcg && l.harvest_eligible && (l.unrealized_gain_paise ?? 0) > 0)
+      .reduce((acc, l) => acc + (l.unrealized_gain_paise ?? 0), 0)
+  );
+  const harvestPct = $derived(
+    Math.min(
+      100 - usedPct,
+      Math.max(0, (harvestableOpenLtcgPaise / exemptionLimit) * 100)
+    )
+  );
+  const stclCarry = $derived(fifoSummary.unabsorbed_stcl_paise ?? 0);
+  const ltclCarry = $derived(fifoSummary.unabsorbed_ltcl_paise ?? 0);
 
   function toggleGroup(key: string) {
     expandedGroups = { ...expandedGroups, [key]: !expandedGroups[key] };
@@ -49,6 +69,30 @@
   </div>
 </div>
 
+<div class="card exemption-gauge-card">
+  <div class="gauge-head">
+    <strong>Section 112A Exemption Gauge</strong>
+    <span class="subtitle tnum" data-sensitive="currency">
+      {fmtMoney(fifoSummary.exemption_used_paise)} used · {fmtMoney(fifoSummary.exemption_remaining_paise)} remaining
+    </span>
+  </div>
+  <div class="gauge-track" role="img" aria-label="Section 112A exemption usage gauge">
+    <div class="gauge-used" style="width: {usedPct}%"></div>
+    <div class="gauge-harvest" style="width: {harvestPct}%"></div>
+  </div>
+  <div class="gauge-legend">
+    <span><i class="g-dot g-used"></i> Used ({usedPct.toFixed(0)}%)</span>
+    <span><i class="g-dot g-harvest"></i> Harvestable Open LTCG (<span data-sensitive="currency">{fmtMoney(harvestableOpenLtcgPaise)}</span>)</span>
+    <span><i class="g-dot g-rem"></i> Unused Headroom</span>
+    {#if stclCarry > 0}
+      <span class="pill pill-stcg tnum">STCL carry-forward: {fmtMoney(stclCarry)}</span>
+    {/if}
+    {#if ltclCarry > 0}
+      <span class="pill pill-ltcg tnum">LTCL carry-forward: {fmtMoney(ltclCarry)}</span>
+    {/if}
+  </div>
+</div>
+
 <div class="card">
   <div class="card-head-row">
     <h3>Grouped Tax Lots ({groupedTaxLots.length} schemes · {fifoSummary.open_lots.length} lots)</h3>
@@ -68,7 +112,13 @@
             onclick={() => toggleGroup(group.key)}
           >
             <div class="lg-title">
-              <span class="lg-chev" aria-hidden="true">{isOpen ? '▼' : '▶'}</span>
+              <span class="lg-chev" aria-hidden="true">
+                {#if isOpen}
+                  <ChevronDown size={15} strokeWidth={1.75} />
+                {:else}
+                  <ChevronRight size={15} strokeWidth={1.75} />
+                {/if}
+              </span>
               <div>
                 <strong>{group.scheme_name}</strong>
                 <div class="lg-meta">
@@ -165,3 +215,62 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .exemption-gauge-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+  }
+  .gauge-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .gauge-track {
+    display: flex;
+    height: 10px;
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklch, var(--ink-primary) 8%, transparent);
+    overflow: hidden;
+  }
+  .gauge-used {
+    background: var(--state-ok);
+    transition: width 260ms var(--ease-snappy);
+  }
+  .gauge-harvest {
+    background: repeating-linear-gradient(
+      -45deg,
+      var(--state-action),
+      var(--state-action) 4px,
+      color-mix(in oklch, var(--state-action) 45%, transparent) 4px,
+      color-mix(in oklch, var(--state-action) 45%, transparent) 8px
+    );
+    transition: width 260ms var(--ease-snappy);
+  }
+  .gauge-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.8rem;
+    font-size: 0.76rem;
+    color: var(--ink-secondary);
+  }
+  .g-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    margin-right: 0.25rem;
+  }
+  .g-used { background: var(--state-ok); }
+  .g-harvest { background: var(--state-action); }
+  .g-rem { background: color-mix(in oklch, var(--ink-primary) 16%, transparent); }
+  .lg-chev {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-muted);
+  }
+</style>

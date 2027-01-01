@@ -15,23 +15,23 @@
   --ink-secondary:    oklch(78.5% 0.010 260);
   --ink-muted:        oklch(63.5% 0.012 260);
   --ink-dim:          oklch(61.0% 0.012 260); /* >= 4.70:1 on all surfaces */
-  --font-ui:          "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-ui:          "Host Grotesk Variable", "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono:        "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* 3. Bucket Identity Tokens (Colorblind-safe, sRGB in-gamut, >= 23° from state hues) */
+  /* 3. Bucket Identity Tokens (CVD-safe, separated >= 30° from state hues) */
   --bucket-core:      oklch(78.0% 0.105 240);
   --bucket-satellite: oklch(72.0% 0.135 295);
-  --bucket-gold:      oklch(81.0% 0.135 86);
+  --bucket-gold:      oklch(83.0% 0.125 94);
   --bucket-liquid:    oklch(77.0% 0.115 174);
-  --bucket-legacy:    oklch(70.0% 0.120 355);
+  --bucket-legacy:    oklch(68.0% 0.025 260);
 
-  /* 4. Semantic Action & Tax States (sRGB in-gamut, >= 23° from bucket hues) */
+  /* 4. Semantic Action & Tax States (sRGB in-gamut, separated from bucket hues) */
   --state-ok:          oklch(76.0% 0.135 148);
   --state-ok-soft:     oklch(22.0% 0.035 148);
   --state-action:      oklch(78.0% 0.115 212);
   --state-action-soft: oklch(22.0% 0.036 212);
-  --state-warn:        oklch(79.0% 0.145 62);
-  --state-warn-soft:   oklch(24.0% 0.042 62);
+  --state-warn:        oklch(78.0% 0.150 54);
+  --state-warn-soft:   oklch(24.0% 0.042 54);
   --state-danger:      oklch(70.0% 0.165 18);
   --state-danger-soft: oklch(23.0% 0.045 18);
 
@@ -41,6 +41,7 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-pill: 9999px;
+  --shadow-card: inset 0 1px 0 oklch(100% 0 0 / 0.05);
   --shadow-overlay: 0 20px 50px oklch(4% 0.01 260 / 0.65), 0 0 0 1px oklch(100% 0 0 / 0.06);
   --ease-snappy: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-icon: cubic-bezier(0.2, 0, 0, 1);

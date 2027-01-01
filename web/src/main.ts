@@ -1,4 +1,7 @@
 import { mount } from 'svelte'
+import '@fontsource-variable/host-grotesk/wght.css'
+import '@fontsource/atkinson-hyperlegible-mono/latin-400.css'
+import '@fontsource/atkinson-hyperlegible-mono/latin-600.css'
 import './app.css'
 import App from './App.svelte'
 import { isDesktopApp } from './lib/desktop-api'
