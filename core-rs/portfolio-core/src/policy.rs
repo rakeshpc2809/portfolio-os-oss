@@ -84,6 +84,10 @@ fn default_taxable_trim_fraction_bps() -> u16 {
     5_000 // 100% trim while ₹0 tax; 50% of remaining excess once taxable
 }
 
+fn default_marginal_slab_bps() -> u16 {
+    3_000 // 30.00% default Indian marginal income tax slab
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RebalanceTriggers {
     pub mode: DriftMode,
@@ -103,6 +107,9 @@ pub struct RebalanceTriggers {
     /// Fraction of remaining excess to trim once taxable (default 50.00% = 5000 bps).
     #[serde(default = "default_taxable_trim_fraction_bps")]
     pub taxable_trim_fraction_bps: u16,
+    /// User's marginal income tax slab rate in basis points (default 3000 = 30%).
+    #[serde(default = "default_marginal_slab_bps")]
+    pub marginal_slab_bps: u16,
 }
 
 impl Default for RebalanceTriggers {
@@ -116,6 +123,7 @@ impl Default for RebalanceTriggers {
             scheduled_harvest_months: vec![3],
             liquid_hard_cap_bps: default_liquid_hard_cap_bps(),
             taxable_trim_fraction_bps: default_taxable_trim_fraction_bps(),
+            marginal_slab_bps: default_marginal_slab_bps(),
         }
     }
 }

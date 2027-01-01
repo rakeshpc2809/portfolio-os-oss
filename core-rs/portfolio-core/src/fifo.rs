@@ -5,8 +5,70 @@ use serde::{Deserialize, Serialize};
 use crate::csv_import::ParsedTx;
 use crate::policy::{TaxCategory, TaxJurisdiction};
 
-/// Statutory Section 112A annual equity LTCG exemption in integer paise (₹1,25,000.00).
+/// Statutory Section 112A annual equity LTCG exemption in integer paise.
+/// Finance Act (No. 2) 2024 raised this from ₹1,00,000 (FY23-24 & earlier) to ₹1,25,000 (FY24-25+).
 pub const SECTION_112A_EXEMPTION_PAISE: i64 = 12_500_000;
+pub const SECTION_112A_EXEMPTION_PRE_FY25_PAISE: i64 = 10_000_000;
+pub const FINANCE_ACT_2024_CUTOFF_DATE: &str = "2024-07-23";
+
+/// Output of Section 70 intra-head and asymmetric cross-head loss set-off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Section70Result {
+    pub net_stcg_paise: i64,
+    pub net_112a_ltcg_paise: i64,
+    pub net_non_112a_ltcg_paise: i64,
+    pub unabsorbed_stcl_paise: i64,
+    pub unabsorbed_ltcl_paise: i64,
+}
+
+/// Applies Indian Income Tax Act Section 70 loss set-off rules:
+/// 1. Intra-head netting: STCL offsets STCG; LTCL offsets LTCG (non-112A and 112A).
+/// 2. Asymmetric cross-head: unabsorbed STCL offsets taxable non-112A LTCG first,
+///    then 112A LTCG *before* consuming Section 112A exemption.
+/// 3. LTCL can NEVER offset STCG.
+pub fn apply_section_70_set_off(
+    realized_stcg_paise: i64,
+    realized_112a_ltcg_paise: i64,
+    realized_non_112a_ltcg_paise: i64,
+) -> Section70Result {
+    // 1. Intra-head STCG / STCL
+    let mut net_stcg = realized_stcg_paise.max(0);
+    let mut stcl = (-realized_stcg_paise).max(0);
+    let _ = net_stcg; // Already netted in `realized_stcg_paise`
+
+    // 1b. Intra-head LTCG / LTCL across 112A and non-112A buckets
+    let mut pos_112a = realized_112a_ltcg_paise.max(0);
+    let mut pos_non_112a = realized_non_112a_ltcg_paise.max(0);
+    let mut ltcl = (-realized_112a_ltcg_paise).max(0) + (-realized_non_112a_ltcg_paise).max(0);
+
+    // Offset taxable non-112A LTCG first, then 112A LTCG.
+    let offset_non = ltcl.min(pos_non_112a);
+    pos_non_112a -= offset_non;
+    ltcl -= offset_non;
+
+    let offset_112a = ltcl.min(pos_112a);
+    pos_112a -= offset_112a;
+    ltcl -= offset_112a;
+
+    // 2. Asymmetric cross-head: unabsorbed STCL offsets non-112A LTCG first, then 112A LTCG.
+    let stcl_to_non = stcl.min(pos_non_112a);
+    pos_non_112a -= stcl_to_non;
+    stcl -= stcl_to_non;
+
+    let stcl_to_112a = stcl.min(pos_112a);
+    pos_112a -= stcl_to_112a;
+    stcl -= stcl_to_112a;
+
+    net_stcg = net_stcg.max(0);
+
+    Section70Result {
+        net_stcg_paise: net_stcg,
+        net_112a_ltcg_paise: pos_112a,
+        net_non_112a_ltcg_paise: pos_non_112a,
+        unabsorbed_stcl_paise: stcl,
+        unabsorbed_ltcl_paise: ltcl,
+    }
+}
 
 /// Parse `YYYY-MM-DD` to compact `YYYYMMDD` integer (zero heap allocations).
 fn iso_to_yyyymmdd(s: &str) -> Option<i32> {
@@ -94,6 +156,16 @@ pub struct FifoTaxSummary {
     pub missing_nav_isins: Vec<String>,
     #[serde(default)]
     pub reconciliation_errors: Vec<String>,
+    #[serde(default)]
+    pub net_stcg_paise: i64,
+    #[serde(default)]
+    pub net_112a_ltcg_paise: i64,
+    #[serde(default)]
+    pub net_non_112a_ltcg_paise: i64,
+    #[serde(default)]
+    pub unabsorbed_stcl_paise: i64,
+    #[serde(default)]
+    pub unabsorbed_ltcl_paise: i64,
     pub exemption_limit_paise: i64,
     pub exemption_used_paise: i64,
     pub exemption_remaining_paise: i64,
@@ -388,21 +460,28 @@ pub fn compute_fifo_summary(
         }
     }
 
+    let sec70 = apply_section_70_set_off(
+        realized_stcg_paise,
+        realized_112a_ltcg_paise,
+        realized_non_112a_ltcg_paise,
+    );
+    let fy_exemption_limit = if fy_end.as_str() <= "2024-03-31" {
+        SECTION_112A_EXEMPTION_PRE_FY25_PAISE
+    } else {
+        SECTION_112A_EXEMPTION_PAISE
+    };
+
     let (exemption_limit, exemption_used, exemption_remaining) = match jurisdiction {
         TaxJurisdiction::In => {
-            let used = realized_112a_ltcg_paise.clamp(0, SECTION_112A_EXEMPTION_PAISE);
-            (
-                SECTION_112A_EXEMPTION_PAISE,
-                used,
-                SECTION_112A_EXEMPTION_PAISE - used,
-            )
+            let used = sec70.net_112a_ltcg_paise.clamp(0, fy_exemption_limit);
+            (fy_exemption_limit, used, fy_exemption_limit - used)
         }
         TaxJurisdiction::None => (0, 0, 0),
     };
 
-    let has_taxable_gains = realized_stcg_paise > 0
-        || realized_non_112a_ltcg_paise > 0
-        || realized_112a_ltcg_paise > SECTION_112A_EXEMPTION_PAISE;
+    let has_taxable_gains = sec70.net_stcg_paise > 0
+        || sec70.net_non_112a_ltcg_paise > 0
+        || sec70.net_112a_ltcg_paise > fy_exemption_limit;
 
     let mut open_lots = Vec::new();
     let mut missing_nav_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
@@ -491,6 +570,11 @@ pub fn compute_fifo_summary(
         unmapped_isins: unmapped_set.into_iter().collect(),
         missing_nav_isins: missing_nav_set.into_iter().collect(),
         reconciliation_errors,
+        net_stcg_paise: sec70.net_stcg_paise,
+        net_112a_ltcg_paise: sec70.net_112a_ltcg_paise,
+        net_non_112a_ltcg_paise: sec70.net_non_112a_ltcg_paise,
+        unabsorbed_stcl_paise: sec70.unabsorbed_stcl_paise,
+        unabsorbed_ltcl_paise: sec70.unabsorbed_ltcl_paise,
         exemption_limit_paise: exemption_limit,
         exemption_used_paise: exemption_used,
         exemption_remaining_paise: exemption_remaining,
@@ -512,6 +596,23 @@ mod tests {
             active_indian_fy_bounds("2026-04-01").unwrap(),
             ("2026-04-01".to_string(), "2027-03-31".to_string())
         );
+    }
+
+    #[test]
+    fn section_70_asymmetric_loss_set_off() {
+        // STCL offsets non-112A LTCG first, then 112A LTCG before Sec 112A exemption.
+        let r = apply_section_70_set_off(-150_000, 200_000, 100_000);
+        assert_eq!(r.net_stcg_paise, 0);
+        assert_eq!(r.net_non_112a_ltcg_paise, 0);
+        assert_eq!(r.net_112a_ltcg_paise, 150_000);
+        assert_eq!(r.unabsorbed_stcl_paise, 0);
+        assert_eq!(r.unabsorbed_ltcl_paise, 0);
+
+        // LTCL NEVER offsets STCG and carries forward.
+        let r2 = apply_section_70_set_off(200_000, -100_000, 0);
+        assert_eq!(r2.net_stcg_paise, 200_000);
+        assert_eq!(r2.net_112a_ltcg_paise, 0);
+        assert_eq!(r2.unabsorbed_ltcl_paise, 100_000);
     }
 
     #[test]

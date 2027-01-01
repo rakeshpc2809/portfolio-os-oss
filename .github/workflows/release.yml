@@ -28,16 +28,13 @@ jobs:
           components: clippy, rustfmt
 
       - name: Check formatting
-        working-directory: core-rs
         run: cargo fmt --all -- --check
 
-      - name: Run cargo test --workspace --locked
-        working-directory: core-rs
-        run: cargo test --workspace --locked
+      - name: Run cargo test --locked
+        run: cargo test --locked
 
       - name: Run clippy
-        working-directory: core-rs
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --locked -- -D warnings
 
       - uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
         with:

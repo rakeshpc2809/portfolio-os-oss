@@ -57,17 +57,16 @@ if [[ -n "$CDN_HITS" ]]; then
   echo "$CDN_HITS" >&2
 fi
 
-# 5. Check version parity across all 4 release manifests
+# 5. Check version parity across all release manifests
 extract_toml_ver() { awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }' "$1"; }
 extract_json_ver() { awk -F'"' '/"version"[[:space:]]*:/ { print $4; exit }' "$1"; }
 
-V_CORE="$(extract_toml_ver core-rs/Cargo.toml)"
-V_TAURI_TOML="$(extract_toml_ver src-tauri/Cargo.toml)"
+V_WS="$(extract_toml_ver Cargo.toml)"
 V_TAURI_CONF="$(extract_json_ver src-tauri/tauri.conf.json)"
 V_WEB="$(extract_json_ver web/package.json)"
 
-if [[ "$V_CORE" != "$V_TAURI_TOML" || "$V_CORE" != "$V_TAURI_CONF" || "$V_CORE" != "$V_WEB" ]]; then
-  err "Manifest version mismatch: core-rs=$V_CORE, src-tauri/Cargo.toml=$V_TAURI_TOML, tauri.conf.json=$V_TAURI_CONF, web/package.json=$V_WEB"
+if [[ "$V_WS" != "$V_TAURI_CONF" || "$V_WS" != "$V_WEB" ]]; then
+  err "Manifest version mismatch: Cargo.toml=$V_WS, tauri.conf.json=$V_TAURI_CONF, web/package.json=$V_WEB"
 fi
 
 if [[ "$FAIL" -ne 0 ]]; then

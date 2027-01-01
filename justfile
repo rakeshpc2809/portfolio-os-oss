@@ -10,32 +10,31 @@ default:
 # Run all checks (version parity, Rust core, Tauri shell, web UI + tests)
 check: check-versions test-core check-tauri check-web test-web
 
-# Verify all package manifests share the same version
+# Verify all package manifests and Cargo.lock share the same version
 check-versions:
     ./scripts/check_versions.sh
 
-# Bump version across all manifests (usage: just bump 0.1.5)
+# Bump version across all manifests and Cargo.lock (usage: just bump 0.1.7)
 bump VERSION:
     @set -euo pipefail; \
     v="{{VERSION}}"; v="${v#v}"; \
-    sed -i 's/^version = "[^"]*"/version = "'"$v"'"/' core-rs/Cargo.toml src-tauri/Cargo.toml; \
+    sed -i 's/^version = "[^"]*"/version = "'"$v"'"/' Cargo.toml; \
     sed -i 's/^portfolio-core = { version = "[^"]*"/portfolio-core = { version = "'"$v"'"/' core-rs/portfolio-server/Cargo.toml src-tauri/Cargo.toml; \
     node -e "const fs=require('fs'); for (const p of ['src-tauri/tauri.conf.json','web/package.json']) { const j=JSON.parse(fs.readFileSync(p,'utf8')); j.version=process.argv[1]; fs.writeFileSync(p, JSON.stringify(j,null,2)+'\n'); }" "$v"; \
-    (cd core-rs && cargo update -p portfolio-core -p portfolio-server); \
-    (cd src-tauri && cargo update -p portfolio-core -p portfolio-os-desktop); \
+    cargo update -p portfolio-core -p portfolio-server -p portfolio-os-desktop; \
     ./scripts/check_versions.sh "$v"
 
-# Run Rust core workspace tests
+# Run Rust core workspace tests (default-members: portfolio-core, portfolio-server)
 test-core:
-    cd core-rs && cargo test --workspace --locked
+    cargo test --locked
 
 # Type-check Tauri v2 desktop shell
 check-tauri:
-    cd src-tauri && cargo check --locked
+    cargo check -p portfolio-os-desktop --locked
 
 # Run optional local HTTP server (127.0.0.1:8080)
 run-server:
-    cd core-rs && cargo run -p portfolio-server
+    cargo run -p portfolio-server
 
 # Install web dependencies
 install-web:
