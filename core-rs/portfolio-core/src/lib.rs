@@ -137,9 +137,21 @@ impl PortfolioCore {
             })
             .collect();
         let plan = rebalance::plan_fresh_inflow(&policy, &valuations, inflow_paise)?;
-        let total_trim: i64 = plan.rows.iter().map(|r| r.suggested_sell_paise).sum();
-        let waterfall =
-            rebalance::build_trim_waterfall(&policy, &fifo_summary, total_trim, false, true);
+        let overweight_caps: std::collections::HashMap<String, i64> = plan
+            .rows
+            .iter()
+            .filter(|r| r.suggested_sell_paise > 0)
+            .map(|r| (r.bucket_id.clone(), r.suggested_sell_paise))
+            .collect();
+        let total_trim: i64 = overweight_caps.values().sum();
+        let waterfall = rebalance::build_trim_waterfall_for_buckets(
+            &policy,
+            &fifo_summary,
+            total_trim,
+            false,
+            true,
+            Some(&overweight_caps),
+        );
         Ok(WorkspaceSnapshot {
             policy,
             nav_status,
@@ -195,11 +207,11 @@ impl PortfolioCore {
             })
             .collect();
         let plan = rebalance::plan_fresh_inflow(&policy, &valuations, 0)?;
-        let overweight: std::collections::HashSet<String> = plan
+        let overweight_caps: std::collections::HashMap<String, i64> = plan
             .rows
             .iter()
-            .filter(|r| r.status == rebalance::BucketStatus::Overweight)
-            .map(|r| r.bucket_id.clone())
+            .filter(|r| r.suggested_sell_paise > 0)
+            .map(|r| (r.bucket_id.clone(), r.suggested_sell_paise))
             .collect();
         Ok(rebalance::build_trim_waterfall_for_buckets(
             &policy,
@@ -207,7 +219,7 @@ impl PortfolioCore {
             target_trim_paise,
             urgent,
             allow_taxable,
-            Some(&overweight),
+            Some(&overweight_caps),
         ))
     }
 

@@ -331,6 +331,15 @@ impl PolicyConfig {
         if self.triggers.min_trade_paise < 0 {
             return Err("Minimum trade amount cannot be negative.".to_string());
         }
+        if self.triggers.marginal_slab_bps > 5_000 {
+            return Err("Marginal slab rate must be between 0 and 5,000 bps (50%).".to_string());
+        }
+        if self.triggers.liquid_hard_cap_bps > BPS_TOTAL {
+            return Err("Liquid hard cap must be between 0 and 10,000 bps.".to_string());
+        }
+        if self.triggers.taxable_trim_fraction_bps > BPS_TOTAL {
+            return Err("Taxable trim fraction must be between 0 and 10,000 bps.".to_string());
+        }
 
         for m in &self.triggers.scheduled_harvest_months {
             if !(1..=12).contains(m) {

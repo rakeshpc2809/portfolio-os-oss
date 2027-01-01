@@ -191,6 +191,9 @@
 
   async function reloadFifo() {
     fifoSummary = await getFifoTaxSummary(todayIstIso());
+    if (fifoSummary.reconciliation_errors?.length) {
+      errorMessage = fifoSummary.reconciliation_errors[0];
+    }
     await refreshPlan();
   }
 
@@ -559,6 +562,11 @@
 
   {#if errorMessage}
     <div class="alert alert-error" role="alert">{errorMessage}</div>
+  {/if}
+  {#if fifoSummary?.reconciliation_errors?.length && !errorMessage}
+    <div class="alert alert-error" role="alert">
+      Reconciliation mismatch: {fifoSummary.reconciliation_errors[0]}
+    </div>
   {/if}
   {#if statusMessage}
     <div class="alert alert-ok" role="status">{statusMessage}</div>

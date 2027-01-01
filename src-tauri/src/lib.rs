@@ -165,18 +165,51 @@ async fn parse_cas_pdf(
         return Err("PDF exceeds 15 MB safety limit.".to_string());
     }
     let pdf_bytes = bytes.clone();
-    let password = zeroize::Zeroizing::new(
+    let raw_pw = if let Some(b64) = request
+        .headers()
+        .get("x-cas-password-b64")
+        .and_then(|v| v.to_str().ok())
+    {
+        decode_base64_utf8(b64).unwrap_or_default()
+    } else {
         request
             .headers()
             .get("x-cas-password")
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
-            .to_string(),
-    );
+            .to_string()
+    };
+    let password = zeroize::Zeroizing::new(raw_pw);
     let core = core.inner().clone();
     tauri::async_runtime::spawn_blocking(move || core.parse_cas_pdf(&pdf_bytes, &password))
         .await
         .map_err(|e| format!("PDF worker failed: {e}"))?
+}
+
+fn decode_base64_utf8(input: &str) -> Result<String, ()> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err(()),
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| ())
 }
 
 #[tauri::command(rename_all = "snake_case")]

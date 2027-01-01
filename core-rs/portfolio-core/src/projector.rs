@@ -112,11 +112,30 @@ pub fn run_sip_projection(req: &ProjectionRequest) -> Result<ProjectionResult, S
     if req.base_monthly_sip_paise < 0 {
         return Err("Monthly SIP must be non-negative.".to_string());
     }
+    if req.scenarios.len() > 20 {
+        return Err("Maximum 20 scenarios allowed per projection.".to_string());
+    }
+    for scen in &req.scenarios {
+        match scen.kind {
+            SipScenarioKind::StepUp { annual_step_up_bps }
+            | SipScenarioKind::Custom {
+                annual_step_up_bps, ..
+            } if annual_step_up_bps > 5_000 => {
+                return Err("Annual step-up must be between 0% and 50%.".to_string());
+            }
+            SipScenarioKind::Custom {
+                monthly_sip_paise, ..
+            } if monthly_sip_paise < 0 => {
+                return Err("Custom monthly SIP must be non-negative.".to_string());
+            }
+            _ => {}
+        }
+    }
 
     let m_factor = monthly_factor_scaled(req.expected_cagr_bps);
     let inf_factor = SCALE + (i128::from(req.inflation_bps) * SCALE) / i128::from(BPS_TOTAL);
     let start_corpus = req.current_corpus_paise;
-    let start_basis = req.current_cost_basis_paise.min(start_corpus);
+    let start_basis = req.current_cost_basis_paise;
 
     let mut out_scenarios = Vec::with_capacity(req.scenarios.len());
 
@@ -157,37 +176,40 @@ pub fn run_sip_projection(req: &ProjectionRequest) -> Result<ProjectionResult, S
             let month_sip = if contributing { current_sip } else { 0 };
 
             for _ in 0..12 {
-                corpus = (corpus * m_factor) / SCALE;
+                corpus = (corpus.saturating_mul(m_factor)) / SCALE;
                 if month_sip > 0 {
-                    corpus += month_sip;
-                    invested += month_sip;
-                    tax_basis += month_sip;
+                    corpus = corpus.saturating_add(month_sip);
+                    invested = invested.saturating_add(month_sip);
+                    tax_basis = tax_basis.saturating_add(month_sip);
                 }
             }
 
-            // Optional annual March ₹1.25L tax-free cost-basis step-up (Sec 112A harvesting).
-            if req.annual_ltcg_harvest && corpus > tax_basis {
-                let embedded_gain = corpus - tax_basis;
-                let step = embedded_gain.min(i128::from(SECTION_112A_EXEMPTION_PAISE));
-                tax_basis += step;
-            }
-
-            deflator = (deflator * inf_factor) / SCALE;
+            deflator = (deflator.saturating_mul(inf_factor)) / SCALE;
             let nom = corpus.clamp(0, i128::from(i64::MAX)) as i64;
             let inv = invested.clamp(0, i128::from(i64::MAX)) as i64;
-            let basis = tax_basis.clamp(0, i128::from(i64::MAX)) as i64;
-            let real = ((corpus * SCALE) / deflator).clamp(0, i128::from(i64::MAX)) as i64;
+            let basis_before_harvest = tax_basis.clamp(0, i128::from(i64::MAX)) as i64;
+            let real = ((corpus.saturating_mul(SCALE)) / deflator.max(1))
+                .clamp(0, i128::from(i64::MAX)) as i64;
 
+            // Evaluate post-tax liquidation using pre-harvest basis (no double-exemption in same year).
             points.push(ProjectionYearPoint {
                 year: yr,
                 invested_paise: inv,
                 nominal_value_paise: nom,
                 real_value_paise: real,
-                est_post_tax_value_paise: est_post_tax_value(nom, basis),
+                est_post_tax_value_paise: est_post_tax_value(nom, basis_before_harvest),
             });
 
+            // Optional annual March ₹1.25L tax-free cost-basis step-up carries into next year.
+            if req.annual_ltcg_harvest && corpus > tax_basis {
+                let embedded_gain = corpus - tax_basis;
+                let step = embedded_gain.min(i128::from(SECTION_112A_EXEMPTION_PAISE));
+                tax_basis = tax_basis.saturating_add(step);
+            }
+
             if step_up_bps > 0 && contributing {
-                current_sip = (current_sip * (i128::from(BPS_TOTAL) + i128::from(step_up_bps)))
+                current_sip = (current_sip
+                    .saturating_mul(i128::from(BPS_TOTAL) + i128::from(step_up_bps)))
                     / i128::from(BPS_TOTAL);
             }
         }
@@ -296,5 +318,52 @@ mod tests {
         assert!(run_sip_projection(&r).is_err());
         r.horizon_years = 41;
         assert!(run_sip_projection(&r).is_err());
+    }
+
+    #[test]
+    fn underwater_basis_is_preserved_and_no_year1_double_exemption() {
+        let req = ProjectionRequest {
+            current_corpus_paise: 85_000_000,      // ₹8.5L current
+            current_cost_basis_paise: 100_000_000, // ₹10L invested
+            base_monthly_sip_paise: 0,
+            horizon_years: 1,
+            expected_cagr_bps: 0,
+            inflation_bps: 0,
+            annual_ltcg_harvest: true,
+            scenarios: vec![SipScenario {
+                id: "stop".into(),
+                label: "Stop".into(),
+                kind: SipScenarioKind::StopNow,
+            }],
+        };
+        let res = run_sip_projection(&req).unwrap();
+        assert_eq!(res.scenarios[0].points[0].invested_paise, 100_000_000);
+        assert_eq!(res.scenarios[0].points[1].invested_paise, 100_000_000);
+
+        // Year 1 with ₹3L gain: only ONE ₹1.25L exemption applies (not ₹2.50L).
+        let req2 = ProjectionRequest {
+            current_corpus_paise: 130_000_000,
+            current_cost_basis_paise: 100_000_000,
+            base_monthly_sip_paise: 0,
+            horizon_years: 1,
+            expected_cagr_bps: 0,
+            inflation_bps: 0,
+            annual_ltcg_harvest: true,
+            scenarios: vec![SipScenario {
+                id: "s".into(),
+                label: "S".into(),
+                kind: SipScenarioKind::StopNow,
+            }],
+        };
+        let no_h = run_sip_projection(&ProjectionRequest {
+            annual_ltcg_harvest: false,
+            ..req2.clone()
+        })
+        .unwrap();
+        let yes_h = run_sip_projection(&req2).unwrap();
+        assert_eq!(
+            no_h.scenarios[0].points[1].est_post_tax_value_paise,
+            yes_h.scenarios[0].points[1].est_post_tax_value_paise
+        );
     }
 }

@@ -40,6 +40,7 @@ export interface PolicyConfig {
     scheduled_harvest_months: number[];
     liquid_hard_cap_bps?: number;
     taxable_trim_fraction_bps?: number;
+    marginal_slab_bps?: number;
   };
 }
 
@@ -354,6 +355,11 @@ export interface FifoTaxSummary {
   unmapped_isins: string[];
   missing_nav_isins?: string[];
   reconciliation_errors?: string[];
+  net_stcg_paise?: number;
+  net_112a_ltcg_paise?: number;
+  net_non_112a_ltcg_paise?: number;
+  unabsorbed_stcl_paise?: number;
+  unabsorbed_ltcl_paise?: number;
   exemption_limit_paise: number;
   exemption_used_paise: number;
   exemption_remaining_paise: number;
@@ -420,8 +426,9 @@ export async function parseCasPdf(
 ): Promise<ParsedCasText> {
   const tauri = getTauri();
   if (tauri) {
+    const pwBytes = new TextEncoder().encode(password);
     return tauri.invoke<ParsedCasText>('parse_cas_pdf', pdfBytes, {
-      headers: { 'x-cas-password': password }
+      headers: { 'x-cas-password-b64': bytesToBase64(pwBytes) }
     });
   }
   return httpJson<ParsedCasText>('/api/v1/imports/cas/parse', {
