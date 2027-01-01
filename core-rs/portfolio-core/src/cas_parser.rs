@@ -53,7 +53,8 @@ fn parse_cas_date(raw: &str) -> Option<String> {
         return None;
     }
     let mon_num = month_to_num(mon)?;
-    Some(format!("{year}-{mon_num}-{day_num:02}"))
+    let iso = format!("{year}-{mon_num}-{day_num:02}");
+    crate::csv_import::is_iso_date(&iso).then_some(iso)
 }
 
 fn is_valid_mf_isin(s: &str) -> bool {
@@ -167,8 +168,23 @@ fn flush_cas_record(
         "SELL"
     } else if lower.contains("dividend") || lower.contains("idcw") {
         "DIVIDEND"
-    } else {
+    } else if lower.contains("purchase")
+        || lower.contains("sip")
+        || lower.contains("switch in")
+        || lower.contains("switch-in")
+        || lower.contains("switchin")
+        || lower.contains("stp in")
+        || lower.contains("stp-in")
+        || lower.contains("transfer in")
+        || lower.contains("allotment")
+        || lower.contains("buy")
+    {
         "BUY"
+    } else {
+        warnings.push(format!(
+            "Skipped unrecognized CAS row for {isin} on {tx_date}."
+        ));
+        return;
     };
     let mut tx_type = tx_type;
 
@@ -414,17 +430,24 @@ fn extract_text_layout(doc: &mut Document, page_numbers: &[u32]) -> Result<Strin
     let mut raw_decrypted = Vec::new();
     if doc.save_to(&mut raw_decrypted).is_ok() {
         let decrypted = zeroize::Zeroizing::new(raw_decrypted);
-        if let Ok(mut child) = Command::new("pdftotext")
-            .args(["-layout", "-enc", "UTF-8", "-", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+        #[cfg(unix)]
+        let pdftotext_bin = ["/usr/bin/pdftotext", "/usr/local/bin/pdftotext"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).is_file());
+        #[cfg(not(unix))]
+        let pdftotext_bin: Option<&str> = None;
+
+        if let Some(bin) = pdftotext_bin
+            && let Ok(mut child) = Command::new(bin)
+                .args(["-layout", "-enc", "UTF-8", "-", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
         {
             let writer = child.stdin.take().map(|mut stdin| {
-                let buf = zeroize::Zeroizing::new(decrypted.as_slice().to_vec());
                 std::thread::spawn(move || {
-                    let _ = stdin.write_all(&buf);
+                    let _ = stdin.write_all(&decrypted);
                 })
             });
 
@@ -459,8 +482,10 @@ fn extract_text_layout(doc: &mut Document, page_numbers: &[u32]) -> Result<Strin
             if let Some(h) = writer {
                 let _ = h.join();
             }
-            if !timed_out
-                && status_ok
+            if timed_out {
+                return Err("CAS PDF text extraction timed out after 15s.".to_string());
+            }
+            if status_ok
                 && let Some(r) = reader
                 && let Ok((true, text)) = r.join()
                 && !text.trim().is_empty()

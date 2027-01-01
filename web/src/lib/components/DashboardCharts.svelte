@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { BucketPlanRow } from '../desktop-api';
-  import SpotlightCard from './ui/SpotlightCard.svelte';
-  import CountUp from './ui/CountUp.svelte';
+  import { fmtMoney as formatCachedMoney } from '../formatters';
 
   interface Props {
     rows: BucketPlanRow[];
@@ -72,56 +71,48 @@
     });
   });
 
-  function fmtMoney(paise: number): string {
-    if (zenMode) return '••••••';
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 0
-    }).format(paise / 100);
-  }
+  const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
 </script>
 
 <div class="charts-stack" aria-label="Portfolio performance and allocation charts">
-  <!-- 4-KPI Real Performance Strip (React-Bits SpotlightCard + CountUp) -->
+  <!-- 4-KPI Real Performance Strip (instant tabular updates, zero RAF/layout thrash) -->
   <div class="kpi-strip">
-    <SpotlightCard class="kpi-box kpi-emerald anim-rise">
+    <div class="kpi-box kpi-emerald anim-rise">
       <span class="kpi-label">Current Value</span>
-      <strong class="kpi-big">
-        <CountUp value={totalPaise} formatter={fmtMoney} instant={zenMode} />
-      </strong>
-    </SpotlightCard>
-    <SpotlightCard class="kpi-box kpi-cyan anim-rise anim-delay-1">
+      <strong class="kpi-big tnum" data-sensitive="currency">{fmtMoney(totalPaise)}</strong>
+    </div>
+    <div class="kpi-box kpi-cyan anim-rise anim-delay-1">
       <span class="kpi-label">Invested Capital</span>
-      <strong class="kpi-big muted">
-        {#if hasRealCost}
-          <CountUp value={investedPaise} formatter={fmtMoney} instant={zenMode} />
-        {:else}
-          —
-        {/if}
+      <strong class="kpi-big muted tnum" data-sensitive="currency">
+        {hasRealCost ? fmtMoney(investedPaise) : '—'}
       </strong>
-    </SpotlightCard>
-    <SpotlightCard class="kpi-box anim-rise anim-delay-2 {gainPaise >= 0 ? 'kpi-emerald' : 'kpi-rose'}">
+    </div>
+    <div class="kpi-box anim-rise anim-delay-2 {gainPaise >= 0 ? 'kpi-emerald' : 'kpi-rose'}">
       <span class="kpi-label">Unrealized Gain</span>
       {#if gainPct !== null}
-        <strong class="kpi-big" class:gain-text={gainPaise >= 0} class:loss-text={gainPaise < 0}>
-          {gainPaise >= 0 ? '+' : ''}<CountUp value={gainPaise} formatter={fmtMoney} instant={zenMode} />
+        <strong
+          class="kpi-big tnum"
+          class:gain-text={gainPaise >= 0}
+          class:loss-text={gainPaise < 0}
+          data-sensitive="currency"
+        >
+          {gainPaise >= 0 ? '+' : ''}{fmtMoney(gainPaise)}
           <span class="kpi-pct">({gainPaise >= 0 ? '+' : ''}{gainPct}%)</span>
         </strong>
       {:else}
         <strong class="kpi-big muted">—</strong>
       {/if}
-    </SpotlightCard>
-    <SpotlightCard class="kpi-box kpi-violet anim-rise anim-delay-3">
+    </div>
+    <div class="kpi-box kpi-violet anim-rise anim-delay-3">
       <span class="kpi-label">XIRR (Annualized)</span>
       <strong
-        class="kpi-big"
+        class="kpi-big tnum"
         class:gain-text={xirrBps !== null && xirrBps !== undefined && xirrBps >= 0}
         class:loss-text={xirrBps !== null && xirrBps !== undefined && xirrBps < 0}
       >
         {xirrText}
       </strong>
-    </SpotlightCard>
+    </div>
   </div>
 
   <div class="charts-grid">
@@ -231,23 +222,30 @@
     grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
     gap: 0.75rem;
   }
-  :global(.kpi-box) {
+  .kpi-box {
     padding: 0.9rem 1rem;
     display: flex;
     flex-direction: column;
     gap: 0.3rem;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hair);
+    border-radius: var(--radius-md);
+    transition: border-color var(--dur-micro) ease;
   }
-  :global(.kpi-emerald) {
-    border-left: 3px solid var(--state-ok) !important;
+  .kpi-box:hover {
+    border-color: var(--border-strong);
   }
-  :global(.kpi-cyan) {
-    border-left: 3px solid var(--state-action) !important;
+  .kpi-emerald {
+    border-left: 3px solid var(--state-ok);
   }
-  :global(.kpi-rose) {
-    border-left: 3px solid var(--state-danger) !important;
+  .kpi-cyan {
+    border-left: 3px solid var(--state-action);
   }
-  :global(.kpi-violet) {
-    border-left: 3px solid var(--bucket-satellite) !important;
+  .kpi-rose {
+    border-left: 3px solid var(--state-danger);
+  }
+  .kpi-violet {
+    border-left: 3px solid var(--bucket-satellite);
   }
   .kpi-big {
     font-family: var(--font-mono);

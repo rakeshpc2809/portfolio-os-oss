@@ -8,7 +8,40 @@ use crate::policy::{TaxCategory, TaxJurisdiction};
 /// Statutory Section 112A annual equity LTCG exemption in integer paise (₹1,25,000.00).
 pub const SECTION_112A_EXEMPTION_PAISE: i64 = 12_500_000;
 
-/// Long-term holding-period rule by asset tax category (ISO string comparison, leap-safe).
+/// Parse `YYYY-MM-DD` to compact `YYYYMMDD` integer (zero heap allocations).
+fn iso_to_yyyymmdd(s: &str) -> Option<i32> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let y: i32 = s[0..4].parse().ok()?;
+    let m: i32 = s[5..7].parse().ok()?;
+    let d: i32 = s[8..10].parse().ok()?;
+    Some(y * 10_000 + m * 100 + d)
+}
+
+/// Converts current IST (UTC+05:30) epoch seconds to `YYYY-MM-DD`.
+pub fn today_ist_iso() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + 19_800; // IST = UTC + 5h30m
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Long-term holding-period rule by asset tax category (integer `YYYYMMDD`, zero alloc, leap-safe).
 /// - `EquityDomestic`: held MORE than 12 calendar months (Section 112A).
 /// - `Debt50Aa` bought from `2023-04-01`: never long-term (taxed at slab rate).
 /// - `GoldSilverFof`, `OverseasFof`, `HybridMid`, `Custom`, `Unmapped`, pre-50AA debt:
@@ -17,20 +50,19 @@ fn is_long_term(acquired: &str, sold: &str, category: TaxCategory) -> bool {
     if category == TaxCategory::Debt50Aa && acquired >= "2023-04-01" {
         return false;
     }
-    let months_years: i64 = match category {
-        TaxCategory::EquityDomestic => 1,
+    let add_years: i32 = match category {
+        TaxCategory::EquityDomestic => 10_000,
         TaxCategory::Debt50Aa
         | TaxCategory::GoldSilverFof
         | TaxCategory::OverseasFof
         | TaxCategory::HybridMid
         | TaxCategory::Custom
-        | TaxCategory::Unmapped => 2,
+        | TaxCategory::Unmapped => 20_000,
     };
-    let Some((year, rest)) = acquired.split_once('-') else {
-        return false;
-    };
-    year.parse::<i64>()
-        .is_ok_and(|y| sold > format!("{:04}-{rest}", y + months_years).as_str())
+    match (iso_to_yyyymmdd(acquired), iso_to_yyyymmdd(sold)) {
+        (Some(acq), Some(s)) => s > acq + add_years,
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -60,6 +92,8 @@ pub struct FifoTaxSummary {
     pub unmapped_isins: Vec<String>,
     #[serde(default)]
     pub missing_nav_isins: Vec<String>,
+    #[serde(default)]
+    pub reconciliation_errors: Vec<String>,
     pub exemption_limit_paise: i64,
     pub exemption_used_paise: i64,
     pub exemption_remaining_paise: i64,
@@ -90,32 +124,36 @@ fn compute_xirr_fraction(cashflows: &[(i64, i64)]) -> Option<f64> {
         return None;
     }
 
+    let terms: Vec<(f64, f64)> = cashflows
+        .iter()
+        .map(|&(d, amt)| ((d - t0) as f64 / 365.0, amt as f64))
+        .collect();
+
     let npv = |rate: f64| -> f64 {
-        cashflows
+        let base = 1.0 + rate;
+        terms
             .iter()
-            .map(|&(d, amt)| {
-                let years = (d - t0) as f64 / 365.0;
-                (amt as f64) / (1.0 + rate).powf(years)
-            })
+            .map(|&(years, amt)| amt * base.powf(-years))
             .sum()
     };
-    let d_npv = |rate: f64| -> f64 {
-        cashflows
-            .iter()
-            .map(|&(d, amt)| {
-                let years = (d - t0) as f64 / 365.0;
-                -years * (amt as f64) / (1.0 + rate).powf(years + 1.0)
-            })
-            .sum()
+    let npv_and_deriv = |rate: f64| -> (f64, f64) {
+        let base = 1.0 + rate;
+        let mut f = 0.0_f64;
+        let mut df = 0.0_f64;
+        for &(years, amt) in &terms {
+            let disc = base.powf(-years);
+            f += amt * disc;
+            df -= years * amt * disc / base;
+        }
+        (f, df)
     };
 
     let mut r = 0.10_f64;
     for _ in 0..50 {
-        let f = npv(r);
+        let (f, df) = npv_and_deriv(r);
         if f.abs() < 1e-4 {
             return r.is_finite().then_some(r);
         }
-        let df = d_npv(r);
         if df.abs() < 1e-12 || !df.is_finite() {
             break;
         }
@@ -243,17 +281,18 @@ pub fn compute_fifo_summary(
             .then_with(|| a.isin.cmp(&b.isin))
     });
 
-    // Strict FIFO queue per (folio_no, isin).
-    let mut queues: BTreeMap<(String, String), VecDeque<Lot>> = BTreeMap::new();
+    // Strict FIFO queue per borrowed (folio_no, isin).
+    let mut queues: BTreeMap<(&str, &str), VecDeque<Lot>> = BTreeMap::new();
     let mut realized_ltcg_paise: i64 = 0;
     let mut realized_112a_ltcg_paise: i64 = 0;
     let mut realized_non_112a_ltcg_paise: i64 = 0;
     let mut realized_stcg_paise: i64 = 0;
     let mut realized_dividend_paise: i64 = 0;
     let mut unmapped_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut reconciliation_errors: Vec<String> = Vec::new();
 
     for tx in sorted {
-        let key = (tx.folio_no.clone(), tx.isin.clone());
+        let key = (tx.folio_no.as_str(), tx.isin.as_str());
         let category = categories
             .get(&tx.isin)
             .copied()
@@ -283,6 +322,7 @@ pub fn compute_fifo_summary(
             "SELL" => {
                 let mut to_sell = tx.units_micros;
                 let total_sell_units = tx.units_micros;
+                let mut remaining_proceeds = tx.amount_paise;
                 if total_sell_units <= 0 {
                     continue;
                 }
@@ -292,11 +332,19 @@ pub fn compute_fifo_summary(
                         break;
                     };
                     let take = to_sell.min(front.units_micros);
-                    let cost_slice = ((front.cost_basis_paise as i128) * (take as i128)
-                        / (front.units_micros as i128)) as i64;
-                    let proceeds_slice = ((tx.amount_paise as i128) * (take as i128)
-                        / (total_sell_units as i128))
-                        as i64;
+                    let cost_slice = if take == front.units_micros {
+                        front.cost_basis_paise
+                    } else {
+                        ((front.cost_basis_paise as i128) * (take as i128)
+                            / (front.units_micros as i128)) as i64
+                    };
+                    let proceeds_slice = if take == to_sell {
+                        remaining_proceeds
+                    } else {
+                        ((tx.amount_paise as i128) * (take as i128) / (total_sell_units as i128))
+                            as i64
+                    };
+                    remaining_proceeds -= proceeds_slice;
                     let gain = proceeds_slice - cost_slice;
 
                     if in_active_fy {
@@ -330,7 +378,7 @@ pub fn compute_fifo_summary(
                     }
                 }
                 if to_sell > 0 {
-                    return Err(format!(
+                    reconciliation_errors.push(format!(
                         "Sell exceeds holdings for {} (folio '{}') on {}. Import the full purchase history.",
                         tx.isin, tx.folio_no, tx.tx_date
                     ));
@@ -361,14 +409,14 @@ pub fn compute_fifo_summary(
     let mut total_invested_paise: i64 = 0;
     let mut total_current_value_paise: i64 = 0;
     for ((folio_no, isin), queue) in queues {
-        let nav_opt = nav_micros_by_isin.get(&isin).copied();
+        let nav_opt = nav_micros_by_isin.get(isin).copied();
         let category = categories
-            .get(&isin)
+            .get(isin)
             .copied()
             .unwrap_or(TaxCategory::Unmapped);
         for lot in queue {
             if nav_opt.is_none() {
-                missing_nav_set.insert(isin.clone());
+                missing_nav_set.insert(isin.to_string());
             }
             let holding_days = days_between_iso(&lot.acquired_date, as_of_date);
             let is_ltcg = is_long_term(&lot.acquired_date, as_of_date, category);
@@ -394,8 +442,8 @@ pub fn compute_fifo_summary(
             };
 
             open_lots.push(OpenTaxLot {
-                folio_no: folio_no.clone(),
-                isin: isin.clone(),
+                folio_no: folio_no.to_string(),
+                isin: isin.to_string(),
                 acquired_date: lot.acquired_date,
                 units_micros: lot.units_micros,
                 cost_basis_paise: lot.cost_basis_paise,
@@ -442,6 +490,7 @@ pub fn compute_fifo_summary(
         realized_dividend_paise,
         unmapped_isins: unmapped_set.into_iter().collect(),
         missing_nav_isins: missing_nav_set.into_iter().collect(),
+        reconciliation_errors,
         exemption_limit_paise: exemption_limit,
         exemption_used_paise: exemption_used,
         exemption_remaining_paise: exemption_remaining,

@@ -1,122 +1,105 @@
-@import url("./tokens.css");
-@import url("./base.css");
-@import url("./lib/styles/workspace.css");
+@layer tokens, base, components, utilities;
 
-/* Tabular figures for non-jittering financial metrics */
-.tnum, .num, .figure, td.num, [data-tnum] {
-  font-feature-settings: "tnum" 1;
-  font-variant-numeric: tabular-nums;
-}
+@import url("./tokens.css") layer(tokens);
+@import url("./base.css") layer(base);
+@import url("./lib/styles/workspace.css") layer(components);
 
-.mono {
-  font-family: var(--font-mono);
-}
-
-/* Restrained console scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: var(--border-hair);
-  border-radius: var(--radius-xs);
-}
-
-@media (hover: hover) {
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--border-strong);
-  }
-}
-
-/* React-Bits-inspired restrained pointer spotlight surface */
-.spotlight-surface {
-  position: relative;
-  isolation: isolate;
-}
-
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .spotlight-surface::before {
-    content: "";
+@layer utilities {
+  /* Screen-reader only accessible label */
+  .sr-only {
     position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    z-index: 0;
-    opacity: 0;
-    background: radial-gradient(
-      260px circle at var(--mx, 50%) var(--my, 50%),
-      oklch(100% 0 0 / 0.05),
-      transparent 70%
-    );
-    transition: opacity 220ms var(--ease-snappy);
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
   }
 
-  .spotlight-surface:hover::before {
-    opacity: 1;
+  /* Tabular figures for non-jittering financial metrics */
+  .tnum, .num, .figure, td.num, [data-tnum] {
+    font-feature-settings: "tnum" 1;
+    font-variant-numeric: tabular-nums;
   }
 
-  .spotlight-surface > * {
-    position: relative;
-    z-index: 1;
+  .mono {
+    font-family: var(--font-mono);
   }
-}
 
-/* Exact tactile press feedback (0.96 over 150ms ease-out) */
-button {
-  cursor: pointer;
-  font-family: inherit;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color var(--dur-micro) ease,
-    border-color var(--dur-micro) ease,
-    color var(--dur-micro) ease,
-    transform 150ms ease-out;
-}
-
-button:not(:disabled):active {
-  transform: scale(0.96);
-}
-
-button:disabled {
-  cursor: not-allowed;
-}
-
-/* React-Bits AnimatedContent entrance utility */
-@keyframes contentRiseIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
+  /* Restrained console scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
   }
-}
 
-.anim-rise {
-  animation: contentRiseIn 260ms var(--ease-snappy) both;
-}
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-hair);
+    border-radius: var(--radius-xs);
+  }
 
-.anim-delay-1 { animation-delay: 45ms; }
-.anim-delay-2 { animation-delay: 90ms; }
-.anim-delay-3 { animation-delay: 135ms; }
+  @media (hover: hover) {
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--border-strong);
+    }
+  }
 
-@media (prefers-reduced-motion: reduce) {
+  /* Exact tactile press feedback */
+  button {
+    cursor: pointer;
+    font-family: inherit;
+    -webkit-tap-highlight-color: transparent;
+    transition:
+      background-color var(--dur-micro) ease,
+      border-color var(--dur-micro) ease,
+      color var(--dur-micro) ease,
+      transform 150ms ease-out;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.96);
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  @keyframes contentRiseIn {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
   .anim-rise {
-    animation: none !important;
+    animation: contentRiseIn 260ms var(--ease-snappy) both;
   }
-}
 
-/* Semantic text helpers */
-.text-rose, .text-negative, .text-danger, .negative {
-  color: var(--accent-rose-bright) !important;
-}
+  .anim-delay-1 { animation-delay: 45ms; }
+  .anim-delay-2 { animation-delay: 90ms; }
+  .anim-delay-3 { animation-delay: 135ms; }
 
-.text-emerald, .text-positive, .text-success, .positive {
-  color: var(--accent-emerald-bright) !important;
+  @media (prefers-reduced-motion: reduce) {
+    .anim-rise {
+      animation: none;
+    }
+  }
+
+  /* Semantic text helpers (no !important inside @layer utilities) */
+  .text-rose, .text-negative, .text-danger, .negative {
+    color: var(--accent-rose-bright);
+  }
+
+  .text-emerald, .text-positive, .text-success, .positive {
+    color: var(--accent-emerald-bright);
+  }
 }

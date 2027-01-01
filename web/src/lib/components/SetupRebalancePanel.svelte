@@ -13,6 +13,7 @@
   import {
     AuthError,
     getPolicy,
+    getWorkspaceSnapshot,
     savePolicy,
     planFreshInflow,
     buildTrimWaterfall,
@@ -52,13 +53,22 @@
   interface Props {
     initialValuations?: BucketValuation[];
     zenMode?: boolean;
+    reconnectKey?: number;
     onAuthRequired?: () => void;
   }
 
-  let { initialValuations = [], zenMode = $bindable(false), onAuthRequired }: Props = $props();
+  let {
+    initialValuations = [],
+    zenMode = $bindable(false),
+    reconnectKey = 0,
+    onAuthRequired
+  }: Props = $props();
 
   let activeTab = $state<WorkspaceTab>('overview');
+  let loading = $state(true);
   let policy = $state<PolicyConfig | null>(null);
+  let planRequestSeq = 0;
+  let sliderDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let navStatus = $state<NavCacheStatus | null>(null);
   let fifoSummary = $state<FifoTaxSummary | null>(null);
   let useSampleData = $state(false);
@@ -131,6 +141,10 @@
       : raw;
   }
 
+  function todayIstIso(): string {
+    return new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+  }
+
   async function refreshPlan() {
     if (!policy) return;
     if (!hasRealHoldings && !useSampleData) {
@@ -138,6 +152,7 @@
       waterfall = null;
       return;
     }
+    const seq = ++planRequestSeq;
     try {
       const vals: BucketValuation[] = hasRealHoldings
         ? computeRealValuations(policy, fifoSummary?.open_lots ?? [], initialValuations)
@@ -148,23 +163,61 @@
               name: b.name,
               current_value_paise: idx === 1 ? 21000000 : 35000000
             }));
-      plan = await planFreshInflow(vals, Math.round(inflowInr * 100));
+      const nextPlan = await planFreshInflow(vals, Math.round(inflowInr * 100));
+      if (seq !== planRequestSeq) return;
+      plan = nextPlan;
       const totalSell = hasRealHoldings
-        ? plan.rows.reduce((sum, r) => sum + r.suggested_sell_paise, 0)
+        ? nextPlan.rows.reduce((sum, r) => sum + r.suggested_sell_paise, 0)
         : 0;
       if (hasRealHoldings && totalSell > 0) {
-        waterfall = await buildTrimWaterfall(new Date().toISOString().slice(0, 10), totalSell, false, true);
+        const nextWf = await buildTrimWaterfall(todayIstIso(), totalSell, false, true);
+        if (seq !== planRequestSeq) return;
+        waterfall = nextWf;
       } else {
         waterfall = null;
       }
     } catch (err) {
-      handleError(err);
+      if (seq === planRequestSeq) handleError(err);
     }
   }
 
+  function scheduleRefreshPlan() {
+    if (sliderDebounceTimer) clearTimeout(sliderDebounceTimer);
+    sliderDebounceTimer = setTimeout(() => {
+      void refreshPlan();
+    }, 80);
+  }
+
   async function reloadFifo() {
-    fifoSummary = await getFifoTaxSummary(new Date().toISOString().slice(0, 10));
+    fifoSummary = await getFifoTaxSummary(todayIstIso());
     await refreshPlan();
+  }
+
+  async function loadWorkspace() {
+    loading = true;
+    errorMessage = null;
+    try {
+      const snap = await getWorkspaceSnapshot(todayIstIso(), Math.round(inflowInr * 100));
+      policy = snap.policy;
+      navStatus = snap.nav_status;
+      fifoSummary = snap.fifo_summary;
+      plan = snap.plan;
+      waterfall = snap.waterfall;
+      if (snap.fifo_summary.reconciliation_errors?.length) {
+        errorMessage = snap.fifo_summary.reconciliation_errors[0];
+      }
+    } catch (err) {
+      try {
+        const [loadedPolicy, loadedNav] = await Promise.all([getPolicy(), getNavCacheStatus()]);
+        policy = loadedPolicy;
+        navStatus = loadedNav;
+      } catch {
+        // Keep original snapshot error.
+      }
+      handleError(err);
+    } finally {
+      loading = false;
+    }
   }
 
   function addBucket() {
@@ -370,33 +423,42 @@
     try {
       const parsedList: ParsedCasText[] = [];
       for (const file of casFiles) {
-        const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+        const bytes = new Uint8Array(await file.arrayBuffer());
         parsedList.push(await parseCasPdf(bytes, casPassword));
       }
-      casPassword = '';
       casResult = mergeParsedCasResults(parsedList);
       statusMessage = `Parsed ${casFiles.length} PDF${casFiles.length === 1 ? '' : 's'}: ${casResult.schemes.length} schemes and ${casResult.transactions.length} unique transactions ready to commit.`;
     } catch (err) {
       handleError(err);
     } finally {
+      casPassword = '';
       casParsing = false;
     }
   }
 
-  onMount(async () => {
-    try {
-      const [loadedPolicy, loadedNav] = await Promise.all([getPolicy(), getNavCacheStatus()]);
-      policy = loadedPolicy;
-      navStatus = loadedNav;
-      try {
-        fifoSummary = await getFifoTaxSummary(new Date().toISOString().slice(0, 10));
-        await refreshPlan();
-      } catch (fifoErr) {
-        handleError(fifoErr);
-      }
-    } catch (err) {
-      handleError(err);
+  const TAB_ORDER: WorkspaceTab[] = ['overview', 'buckets', 'import', 'tax'];
+  function handleTabKeydown(e: KeyboardEvent, idx: number) {
+    let next = idx;
+    if (e.key === 'ArrowRight') next = (idx + 1) % TAB_ORDER.length;
+    else if (e.key === 'ArrowLeft') next = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = TAB_ORDER.length - 1;
+    else return;
+    e.preventDefault();
+    activeTab = TAB_ORDER[next];
+    if (activeTab === 'overview') void refreshPlan();
+  }
+
+  let lastReconnectKey = 0;
+  $effect(() => {
+    if (reconnectKey !== lastReconnectKey) {
+      lastReconnectKey = reconnectKey;
+      void loadWorkspace();
     }
+  });
+
+  onMount(() => {
+    void loadWorkspace();
   });
 </script>
 
@@ -418,33 +480,67 @@
     </button>
   </header>
 
-  <nav class="tabs" aria-label="Workspace Sections">
+  <div class="tabs" role="tablist" aria-label="Workspace Sections">
     <button
+      id="tab-overview"
       type="button"
+      role="tab"
+      aria-selected={activeTab === 'overview'}
+      aria-controls="panel-overview"
+      tabindex={activeTab === 'overview' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'overview'}
       onclick={() => { activeTab = 'overview'; refreshPlan(); }}
+      onkeydown={(e) => handleTabKeydown(e, 0)}
     >
       Overview
     </button>
     <button
+      id="tab-buckets"
       type="button"
+      role="tab"
+      aria-selected={activeTab === 'buckets'}
+      aria-controls="panel-buckets"
+      tabindex={activeTab === 'buckets' ? 0 : -1}
       class="tab"
       class:tab-active={activeTab === 'buckets'}
       onclick={() => (activeTab = 'buckets')}
+      onkeydown={(e) => handleTabKeydown(e, 1)}
     >
       Buckets &amp; Schemes
       {#if discoveredUnmappedIsins.length > 0}
         <span class="badge-warn">{discoveredUnmappedIsins.length}</span>
       {/if}
     </button>
-    <button type="button" class="tab" class:tab-active={activeTab === 'import'} onclick={() => (activeTab = 'import')}>
+    <button
+      id="tab-import"
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'import'}
+      aria-controls="panel-import"
+      tabindex={activeTab === 'import' ? 0 : -1}
+      class="tab"
+      class:tab-active={activeTab === 'import'}
+      onclick={() => (activeTab = 'import')}
+      onkeydown={(e) => handleTabKeydown(e, 2)}
+    >
       Import
     </button>
-    <button type="button" class="tab" class:tab-active={activeTab === 'tax'} onclick={() => (activeTab = 'tax')}>
+    <button
+      id="tab-tax"
+      type="button"
+      role="tab"
+      aria-selected={activeTab === 'tax'}
+      aria-controls="panel-tax"
+      tabindex={activeTab === 'tax' ? 0 : -1}
+      class="tab"
+      class:tab-active={activeTab === 'tax'}
+      onclick={() => (activeTab = 'tax')}
+      onkeydown={(e) => handleTabKeydown(e, 3)}
+    >
       Tax Lots (FIFO)
     </button>
-  </nav>
+  </div>
 
   {#if errorMessage}
     <div class="alert alert-error" role="alert">{errorMessage}</div>
@@ -453,18 +549,23 @@
     <div class="alert alert-ok" role="status">{statusMessage}</div>
   {/if}
 
-  {#key activeTab}
-    <div class="anim-rise">
-      {#if activeTab === 'overview'}
-        <OverviewTab
-          {policy} {fifoSummary} {plan} {waterfall} {hasRealHoldings} {useSampleData}
-          {inflowInr} {detectedSip} {schemeNameByIsin} {zenMode}
-          onNavigate={(tab) => { activeTab = tab; if (tab === 'overview') refreshPlan(); }}
-          onInflowChange={(next) => { inflowInr = next; refreshPlan(); }}
-          onToggleSampleData={(enabled) => { useSampleData = enabled; refreshPlan(); }}
-          onRefreshPlan={refreshPlan}
-        />
-      {:else if activeTab === 'buckets' && policy}
+  {#if loading}
+    <div class="card" role="status" aria-live="polite">
+      <p class="subtitle">Loading local portfolio ledger…</p>
+    </div>
+  {:else}
+    <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" hidden={activeTab !== 'overview'}>
+      <OverviewTab
+        {policy} {fifoSummary} {plan} {waterfall} {hasRealHoldings} {useSampleData}
+        {inflowInr} {detectedSip} {schemeNameByIsin} {zenMode}
+        onNavigate={(tab) => { activeTab = tab; if (tab === 'overview') refreshPlan(); }}
+        onInflowChange={(next) => { inflowInr = next; scheduleRefreshPlan(); }}
+        onToggleSampleData={(enabled) => { useSampleData = enabled; refreshPlan(); }}
+        onRefreshPlan={refreshPlan}
+      />
+    </div>
+    <div id="panel-buckets" role="tabpanel" aria-labelledby="tab-buckets" hidden={activeTab !== 'buckets'}>
+      {#if policy}
         <BucketsTab
           {policy} {activeTargetSumBps} {discoveredUnmappedIsins}
           onAddBucket={addBucket} onRemoveBucket={removeBucket}
@@ -472,29 +573,37 @@
           onSavePolicy={handleSavePolicy}
           onValidationError={(msg) => (errorMessage = msg)}
         />
-      {:else if activeTab === 'import'}
-        <ImportTab
-          {csvText} {csvPreview} {lastBatchId} {casFiles} {casPassword} {casParsing}
-          {casCommitting} {casResult} {syncingNavs} {manualNavText} {confirmClearLedger}
-          onCasFilesChange={(files) => (casFiles = files)}
-          onCasPasswordChange={(pw) => (casPassword = pw)}
-          onParseCasPdf={handleParseCasPdf}
-          onCommitCasTransactions={handleCommitCasTransactions}
-          onCsvTextChange={(text) => (csvText = text)}
-          onPreviewCsv={handlePreviewCsv}
-          onCommitCsv={handleCommitCsv}
-          onUndoLastImport={handleUndoLastImport}
-          onManualNavTextChange={(text) => (manualNavText = text)}
-          onManualNavImport={handleManualNavImport}
-          onSetConfirmClear={(val) => (confirmClearLedger = val)}
-          onClearAllTransactions={handleClearAllTransactions}
-        />
-      {:else if activeTab === 'tax' && fifoSummary}
+      {:else}
+        <div class="card"><p class="subtitle">Unable to load policy configuration.</p></div>
+      {/if}
+    </div>
+    <div id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden={activeTab !== 'import'}>
+      <ImportTab
+        {csvText} {csvPreview} {lastBatchId} {casFiles} {casPassword} {casParsing}
+        {casCommitting} {casResult} {syncingNavs} {manualNavText} {confirmClearLedger}
+        onCasFilesChange={(files) => (casFiles = files)}
+        onCasPasswordChange={(pw) => (casPassword = pw)}
+        onParseCasPdf={handleParseCasPdf}
+        onCommitCasTransactions={handleCommitCasTransactions}
+        onCsvTextChange={(text) => (csvText = text)}
+        onPreviewCsv={handlePreviewCsv}
+        onCommitCsv={handleCommitCsv}
+        onUndoLastImport={handleUndoLastImport}
+        onManualNavTextChange={(text) => (manualNavText = text)}
+        onManualNavImport={handleManualNavImport}
+        onSetConfirmClear={(val) => (confirmClearLedger = val)}
+        onClearAllTransactions={handleClearAllTransactions}
+      />
+    </div>
+    <div id="panel-tax" role="tabpanel" aria-labelledby="tab-tax" hidden={activeTab !== 'tax'}>
+      {#if fifoSummary}
         <TaxLotsTab
           {fifoSummary} {groupedTaxLots}
           currency={policy?.base_currency || 'INR'} {zenMode}
         />
+      {:else}
+        <div class="card"><p class="subtitle">Tax summary unavailable — check the alert above or import transactions first.</p></div>
       {/if}
     </div>
-  {/key}
+  {/if}
 </section>

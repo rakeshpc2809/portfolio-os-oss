@@ -14,10 +14,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use csv_import::{CsvCommitResult, CsvImportPreview};
 use db::Db;
 use fifo::FifoTaxSummary;
-use models::{BucketValuation, DemoSummary, FireProfile, HealthInfo, UndoImportResult};
+use models::{BucketValuation, DemoSummary, HealthInfo, UndoImportResult};
 use nav::NavCacheStatus;
 use policy::PolicyConfig;
 use rebalance::RebalancePlan;
+use serde::Serialize;
+
+/// Combined startup payload: 1 DB read pass, 1 FIFO/XIRR pass, 1 IPC roundtrip.
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkspaceSnapshot {
+    pub policy: PolicyConfig,
+    pub nav_status: NavCacheStatus,
+    pub fifo_summary: FifoTaxSummary,
+    pub plan: RebalancePlan,
+    pub waterfall: rebalance::WaterfallResult,
+}
 
 /// High-level in-process service facade used directly by both `src-tauri` (IPC)
 /// and `portfolio-server` (optional localhost HTTP).
@@ -52,26 +63,6 @@ impl PortfolioCore {
         DemoSummary::sample()
     }
 
-    pub fn get_fire_profile(&self) -> Result<FireProfile, String> {
-        self.db
-            .get_fire_profile()
-            .map(|p| p.unwrap_or_default())
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn save_fire_profile(&self, profile: FireProfile) -> Result<FireProfile, String> {
-        if profile.swr_bps == 0 || profile.swr_bps > 2_000 {
-            return Err("SWR must be between 0.01% and 20.00% (1..=2000 bps).".to_string());
-        }
-        if profile.target_retirement_age < 25 || profile.target_retirement_age > 100 {
-            return Err("Target retirement age must be between 25 and 100.".to_string());
-        }
-        self.db
-            .save_fire_profile(&profile)
-            .map_err(|e| e.to_string())?;
-        Ok(profile)
-    }
-
     pub fn get_policy(&self) -> Result<PolicyConfig, String> {
         self.db
             .get_policy()
@@ -86,6 +77,68 @@ impl PortfolioCore {
 
     pub fn get_policy_presets(&self) -> Vec<PolicyConfig> {
         PolicyConfig::all_presets()
+    }
+
+    pub fn get_workspace_snapshot(
+        &self,
+        as_of_date: &str,
+        inflow_paise: i64,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let policy = self.get_policy()?;
+        let nav_status = self.db.get_nav_cache_status().map_err(|e| e.to_string())?;
+        let txs = self.db.load_all_transactions().map_err(|e| e.to_string())?;
+        let navs = self.db.load_nav_map().map_err(|e| e.to_string())?;
+        let categories = policy
+            .buckets
+            .iter()
+            .flat_map(|b| b.schemes.iter().map(|s| (s.isin.clone(), s.tax_category)))
+            .collect();
+        let fifo_summary = fifo::compute_fifo_summary(
+            &txs,
+            &navs,
+            policy.tax_jurisdiction,
+            as_of_date,
+            policy.triggers.harmful_loss_harvest_guard,
+            &categories,
+        )?;
+        let mut bucket_totals: std::collections::HashMap<&str, i64> =
+            std::collections::HashMap::new();
+        let bucket_by_isin: std::collections::HashMap<&str, &str> = policy
+            .buckets
+            .iter()
+            .flat_map(|b| {
+                b.schemes
+                    .iter()
+                    .map(move |s| (s.isin.as_str(), b.id.as_str()))
+            })
+            .collect();
+        for lot in &fifo_summary.open_lots {
+            if let Some(&bid) = bucket_by_isin.get(lot.isin.as_str()) {
+                let val = lot.current_value_paise.unwrap_or(lot.cost_basis_paise);
+                *bucket_totals.entry(bid).or_insert(0) += val;
+            }
+        }
+        let valuations: Vec<BucketValuation> = policy
+            .buckets
+            .iter()
+            .filter(|b| b.role == policy::BucketRole::Active)
+            .map(|b| BucketValuation {
+                bucket_id: b.id.clone(),
+                name: b.name.clone(),
+                current_value_paise: bucket_totals.get(b.id.as_str()).copied().unwrap_or(0),
+            })
+            .collect();
+        let plan = rebalance::plan_fresh_inflow(&policy, &valuations, inflow_paise)?;
+        let total_trim: i64 = plan.rows.iter().map(|r| r.suggested_sell_paise).sum();
+        let waterfall =
+            rebalance::build_trim_waterfall(&policy, &fifo_summary, total_trim, false, true);
+        Ok(WorkspaceSnapshot {
+            policy,
+            nav_status,
+            fifo_summary,
+            plan,
+            waterfall,
+        })
     }
 
     pub fn plan_fresh_inflow(
@@ -288,7 +341,7 @@ impl PortfolioCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use models::{BucketValuation, FireScenario};
+    use models::BucketValuation;
     use policy::{BucketConfig, BucketRole, SchemeRule, TaxCategory, TaxJurisdiction};
     use rebalance::BucketStatus;
 
@@ -326,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn policy_and_fire_profile_round_trip_in_sqlite() {
+    fn policy_round_trip_in_sqlite() {
         let core = PortfolioCore::open_in_memory().unwrap();
         let mut policy = PolicyConfig::preset_conservative();
         policy.tax_jurisdiction = TaxJurisdiction::None;
@@ -343,23 +396,6 @@ mod tests {
         });
         core.save_policy(policy.clone()).unwrap();
         assert_eq!(core.get_policy().unwrap(), policy);
-
-        let profile = FireProfile {
-            birth_date: "1996-05-12".to_string(),
-            target_retirement_age: 48,
-            swr_bps: 325,
-            real_return_bps: 650,
-            monthly_contribution_paise: 6_000_000,
-            next_review_date: "2027-03-31".to_string(),
-            scenarios: vec![FireScenario {
-                id: "s1".to_string(),
-                label: "Base".to_string(),
-                monthly_expense_paise: 4_500_000,
-                active: true,
-            }],
-        };
-        core.save_fire_profile(profile.clone()).unwrap();
-        assert_eq!(core.get_fire_profile().unwrap(), profile);
     }
 
     #[test]
@@ -573,19 +609,21 @@ INFA,05-01-2026,BUY,1,100\nINFA,2026-02-30,BUY,1,100\n",
     }
 
     #[test]
-    fn oversell_is_an_error() {
-        assert!(
-            core("1,INFA,2026-04-02,SELL,10,2000\n")
-                .get_fifo_tax_summary("2026-05-01")
-                .is_err()
-        );
+    fn oversell_reports_reconciliation_error_without_crashing() {
+        let s = core("1,INFA,2026-04-02,SELL,10,2000\n")
+            .get_fifo_tax_summary("2026-05-01")
+            .unwrap();
+        assert_eq!(s.reconciliation_errors.len(), 1);
+        assert!(s.reconciliation_errors[0].contains("INFA"));
     }
 
     #[test]
     fn latest_nav_date_is_chronological() {
         let c = core("");
         let s = c
-            .ingest_amfi_nav_txt("1;INFA;-;X;1.00;31-Jan-2020\n2;INFB;-;Y;1.00;01-Dec-2026")
+            .ingest_amfi_nav_txt(
+                "1;INF000000001;-;X;1.00;31-Jan-2020\n2;INF000000002;-;Y;1.00;01-Dec-2026",
+            )
             .unwrap();
         assert_eq!(s.latest_nav_date.as_deref(), Some("2026-12-01"));
     }

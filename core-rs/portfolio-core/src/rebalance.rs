@@ -321,7 +321,7 @@ pub fn build_trim_waterfall_for_buckets(
                             && gain >= 0
                             && exemption_left > 0
                     }
-                    WaterfallTier::LtcgBeyondExemption => !is_legacy && lot.is_ltcg && gain > 0,
+                    WaterfallTier::LtcgBeyondExemption => !is_legacy && lot.is_ltcg && gain >= 0,
                     WaterfallTier::StcgUrgent => !is_legacy && !lot.is_ltcg,
                 };
                 if !matches_tier {
@@ -334,12 +334,20 @@ pub fn build_trim_waterfall_for_buckets(
                     take_val = ((cur_val as i128) * (exemption_left as i128) / (gain as i128))
                         .min(take_val as i128) as i64;
                 }
-                if take_val <= 0 {
+                if take_val <= 0
+                    || (take_val < policy.triggers.min_trade_paise && take_val < cur_val)
+                {
                     break;
                 }
 
-                let units_sold =
-                    ((lot.units_micros as i128) * (take_val as i128) / (cur_val as i128)) as i64;
+                let units_sold = if take_val == cur_val {
+                    lot.units_micros
+                } else {
+                    ((lot.units_micros as i128) * (take_val as i128) / (cur_val as i128)) as i64
+                };
+                if units_sold <= 0 {
+                    break;
+                }
                 let gain_slice = ((gain as i128) * (take_val as i128) / (cur_val as i128)) as i64;
 
                 let (exemption_applied, taxable_amount, tax_drag) = if !is_india_tax {
@@ -457,13 +465,16 @@ pub fn route_trim_proceeds(
             .iter()
             .any(|b| b.id == row.bucket_id && b.is_liquid_sink);
         is_liquid[i] = liq;
+        let eff_cur = row
+            .current_value_paise
+            .saturating_add(row.suggested_buy_paise);
         if liq {
             liquid_idx = Some(i);
-            max_liquid_headroom = (liquid_cap_val - row.current_value_paise).max(0);
+            max_liquid_headroom = (liquid_cap_val - eff_cur).max(0);
         }
         let target_val = ((active_corpus_paise as i128) * i128::from(row.target_bps)
             / i128::from(BPS_TOTAL)) as i64;
-        let def = (target_val - row.current_value_paise).max(0);
+        let def = (target_val - eff_cur).max(0);
         deficits[i] = if def >= min_trade { def } else { 0 };
     }
 
@@ -882,6 +893,7 @@ mod tests {
             realized_dividend_paise: 0,
             unmapped_isins: vec![],
             missing_nav_isins: vec![],
+            reconciliation_errors: vec![],
             exemption_limit_paise: 12_500_000,
             exemption_used_paise: 0,
             exemption_remaining_paise: 12_500_000,
@@ -1044,6 +1056,7 @@ mod tests {
             realized_dividend_paise: 0,
             unmapped_isins: vec![],
             missing_nav_isins: vec![],
+            reconciliation_errors: vec![],
             exemption_limit_paise: 12_500_000,
             exemption_used_paise: 0,
             exemption_remaining_paise: 12_500_000,
@@ -1105,6 +1118,7 @@ mod tests {
             realized_dividend_paise: 0,
             unmapped_isins: vec![],
             missing_nav_isins: vec![],
+            reconciliation_errors: vec![],
             exemption_limit_paise: 0,
             exemption_used_paise: 0,
             exemption_remaining_paise: 0,

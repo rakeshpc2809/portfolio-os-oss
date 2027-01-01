@@ -26,54 +26,53 @@ pub struct NavCacheStatus {
 }
 
 /// Parses an integer decimal string (e.g. "123.4567" or "45.6") into scaled `i64`
-/// without going through `f64`. `scale` is the number of decimal digits (e.g. 2 for paise, 6 for micros).
+/// without going through `f64` or allocating on the heap.
+/// `scale` is the number of decimal digits (e.g. 2 for paise, 6 for micros).
 pub fn parse_scaled_decimal(raw: &str, scale: u32) -> Option<i64> {
-    let trimmed = raw.trim().replace(',', "");
-    if trimmed.is_empty() {
+    let bytes = raw.trim().as_bytes();
+    if bytes.is_empty() {
         return None;
     }
-
-    let (neg, unsigned) = if let Some(rest) = trimmed.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = trimmed.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, trimmed.as_str())
+    let (neg, rest) = match bytes[0] {
+        b'-' => (true, &bytes[1..]),
+        b'+' => (false, &bytes[1..]),
+        _ => (false, bytes),
     };
-
-    let mut parts = unsigned.split('.');
-    let int_part = parts.next()?;
-    let frac_part = parts.next().unwrap_or("");
-    if parts.next().is_some() {
-        return None;
-    }
-    if int_part.is_empty() && frac_part.is_empty() {
-        return None;
-    }
-    if !int_part.chars().all(|c| c.is_ascii_digit())
-        || !frac_part.chars().all(|c| c.is_ascii_digit())
-    {
-        return None;
-    }
-
-    let factor = 10_i64.checked_pow(scale)?;
-    let whole: i64 = if int_part.is_empty() {
-        0
-    } else {
-        int_part.parse().ok()?
-    };
-
-    let mut frac_val: i64 = 0;
-    let frac_bytes = frac_part.as_bytes();
-    for i in 0..(scale as usize) {
-        frac_val = frac_val.checked_mul(10)?;
-        if i < frac_bytes.len() {
-            frac_val = frac_val.checked_add(i64::from(frac_bytes[i] - b'0'))?;
+    let mut whole: i64 = 0;
+    let mut frac: i64 = 0;
+    let mut frac_digits: u32 = 0;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    for &b in rest {
+        match b {
+            b',' => continue,
+            b'.' if !seen_dot => seen_dot = true,
+            b'0'..=b'9' => {
+                seen_digit = true;
+                let d = i64::from(b - b'0');
+                if !seen_dot {
+                    whole = whole.checked_mul(10)?.checked_add(d)?;
+                } else if frac_digits < scale {
+                    frac = frac.checked_mul(10)?.checked_add(d)?;
+                    frac_digits += 1;
+                }
+            }
+            _ => return None,
         }
     }
-
-    let combined = whole.checked_mul(factor)?.checked_add(frac_val)?;
-    Some(if neg { -combined } else { combined })
+    if !seen_digit {
+        return None;
+    }
+    let pad = 10_i64.checked_pow(scale - frac_digits)?;
+    let factor = 10_i64.checked_pow(scale)?;
+    let combined = whole
+        .checked_mul(factor)?
+        .checked_add(frac.checked_mul(pad)?)?;
+    Some(if neg {
+        combined.checked_neg()?
+    } else {
+        combined
+    })
 }
 
 /// AMFI publishes `26-Dec-2026`; store ISO so `MAX(nav_date)` is chronological.
@@ -97,45 +96,73 @@ fn to_iso_date(raw: &str) -> Option<String> {
 ///   `Scheme Code;ISIN Div Payout/ISIN Growth;ISIN Div Reinvestment;Scheme Name;Net Asset Value;Date`
 /// and the 8-column format (with `Plan;Option` inserted before `Net Asset Value`):
 ///   `Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;Net Asset Value;Date`
+fn is_valid_mf_isin(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 12 && &b[..3] == b"INF" && b[3..].iter().all(|c| c.is_ascii_alphanumeric())
+}
+
 pub fn parse_amfi_nav_txt(body: &str) -> Vec<NavEntry> {
     let mut out = Vec::new();
+    let mut last_raw_date = String::new();
+    let mut last_iso_date = String::new();
+
     for line in body.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with("Scheme Code") {
             continue;
         }
-        let cols: Vec<&str> = trimmed.split(';').collect();
-        if cols.len() < 6 {
-            continue;
-        }
-        let isin_primary = cols[1].trim();
-        let isin_reinv = cols[2].trim();
-        // NAV and Date are always the last two columns in both 6-col and 8-col AMFI feeds.
-        let nav_str = cols[cols.len() - 2].trim();
-        let date_str = cols[cols.len() - 1].trim();
-
-        let Some(nav_micros) = parse_scaled_decimal(nav_str, 6) else {
+        let mut iter = trimmed.split(';');
+        let _col0 = iter.next();
+        let Some(isin_primary) = iter.next().map(str::trim) else {
             continue;
         };
-        let Some(date_str) = to_iso_date(date_str) else {
+        let Some(isin_reinv) = iter.next().map(str::trim) else {
+            continue;
+        };
+        let Some(_col3) = iter.next() else {
+            continue;
+        };
+        let Some(mut prev) = iter.next().map(str::trim) else {
+            continue;
+        };
+        let Some(mut last) = iter.next().map(str::trim) else {
+            continue;
+        };
+        for col in iter {
+            prev = last;
+            last = col.trim();
+        }
+
+        let Some(nav_micros) = parse_scaled_decimal(prev, 6) else {
             continue;
         };
         if nav_micros <= 0 {
             continue;
         }
+        let date_iso = if last == last_raw_date.as_str() {
+            last_iso_date.clone()
+        } else {
+            let Some(iso) = to_iso_date(last) else {
+                continue;
+            };
+            last_raw_date.clear();
+            last_raw_date.push_str(last);
+            last_iso_date = iso.clone();
+            iso
+        };
 
-        if isin_primary.starts_with("INF") {
+        if is_valid_mf_isin(isin_primary) {
             out.push(NavEntry {
                 isin: isin_primary.to_string(),
                 nav_micros,
-                nav_date: date_str.clone(),
+                nav_date: date_iso.clone(),
             });
         }
-        if isin_reinv.starts_with("INF") && isin_reinv != isin_primary {
+        if is_valid_mf_isin(isin_reinv) && isin_reinv != isin_primary {
             out.push(NavEntry {
                 isin: isin_reinv.to_string(),
                 nav_micros,
-                nav_date: date_str.clone(),
+                nav_date: date_iso,
             });
         }
     }
@@ -172,9 +199,12 @@ pub fn fetch_amfi_nav_txt() -> Result<String, String> {
                 response
                     .body_mut()
                     .as_reader()
-                    .take(MAX_NAV_BODY_BYTES)
+                    .take(MAX_NAV_BODY_BYTES + 1)
                     .read_to_string(&mut body)
                     .map_err(|e| format!("Failed to read AMFI NAV response: {e}"))?;
+                if body.len() as u64 > MAX_NAV_BODY_BYTES {
+                    return Err("AMFI NAV response exceeds 15 MB safety cap.".to_string());
+                }
                 if !body.trim().is_empty() {
                     return Ok(body);
                 }

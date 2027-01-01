@@ -61,14 +61,23 @@
       {#each groupedTaxLots as group (group.key)}
         {@const isOpen = Boolean(expandedGroups[group.key])}
         <div class="lot-group">
-          <button type="button" class="lot-group-head" onclick={() => toggleGroup(group.key)}>
+          <button
+            type="button"
+            class="lot-group-head"
+            aria-expanded={isOpen}
+            onclick={() => toggleGroup(group.key)}
+          >
             <div class="lg-title">
-              <span class="lg-chev">{isOpen ? '▼' : '▶'}</span>
+              <span class="lg-chev" aria-hidden="true">{isOpen ? '▼' : '▶'}</span>
               <div>
                 <strong>{group.scheme_name}</strong>
                 <div class="lg-meta">
                   <span class="mono">{group.isin}</span>
-                  {#if group.folio_no}<span>· Folio {group.folio_no}</span>{/if}
+                  {#if group.folio_no}
+                    <span data-sensitive="pii" aria-label={zenMode ? 'Folio hidden in Zen Blur' : undefined}>
+                      · Folio {zenMode ? '••••••' : group.folio_no}
+                    </span>
+                  {/if}
                   <span>· {group.lots.length} lot{group.lots.length === 1 ? '' : 's'}</span>
                 </div>
               </div>
