@@ -3,6 +3,15 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.8] - 2027-01-01
+
+### Fixed
+- **Blank screen on startup with `freezePrototype: true`:** Replaced `d3-scale` / `d3-shape` in `ProjectionsTab.svelte` (which transitively pulled in `d3-color`, whose prototype setup throws `TypeError: Attempted to assign to readonly property.` under a frozen `Object.prototype`) with pure-TS helpers (`web/src/lib/charts.ts`) and removed `d3-array`, `d3-scale`, and `d3-shape` dependencies while keeping Tauri's `"freezePrototype": true` hardening enabled.
+
+### Added
+- Unit tests for chart scaling and monotone SVG path generation (`web/src/lib/charts.test.ts`).
+- WebKit2 4.1 smoke test script (`scripts/smoke_freeze_prototype.py`) that verifies `web/dist` mounts with zero errors when built-in prototypes are frozen at document start.
+
 ## [0.1.7] - 2027-01-01
 
 ### Added

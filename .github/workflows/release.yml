@@ -106,7 +106,7 @@ jobs:
         with:
           projectPath: .
           tauriScript: node web/node_modules/@tauri-apps/cli/tauri.js
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.7-dev' }}
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.1.8-dev' }}
           releaseName: "Portfolio OS ${{ github.ref_type == 'tag' && github.ref_name || 'Dev Build' }}"
           releaseBody: "Local-first Portfolio OS desktop installers (Linux .AppImage/.deb, macOS .dmg, Windows .msi/.exe). Always verify tax figures against official RTA statements and Form 26AS/AIS."
           releaseDraft: true
