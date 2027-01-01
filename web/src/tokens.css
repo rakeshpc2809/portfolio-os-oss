@@ -125,7 +125,8 @@
 }
 
 /* Global Quiet Mode Guard */
-[data-quiet="true"] [data-sensitive="currency"] {
+[data-quiet="true"] [data-sensitive="currency"],
+[data-quiet="true"] [data-sensitive="pii"] {
   filter: blur(7px);
   user-select: none;
   pointer-events: none;

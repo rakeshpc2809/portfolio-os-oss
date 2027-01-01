@@ -21,7 +21,7 @@
     detectedSip: DetectedSipSummary;
     schemeNameByIsin: Map<string, string>;
     zenMode: boolean;
-    onNavigate: (tab: 'overview' | 'buckets' | 'import' | 'tax') => void;
+    onNavigate: (tab: 'overview' | 'buckets' | 'import' | 'tax' | 'projections') => void;
     onInflowChange: (nextInr: number) => void;
     onToggleSampleData: (enabled: boolean) => void;
     onRefreshPlan: () => void;

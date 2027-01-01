@@ -43,17 +43,17 @@
   let viewMode = $state<ViewMode>('post_tax');
   let result = $state<ProjectionResult | null>(null);
   let errorMsg = $state<string | null>(null);
-  let seeded = false;
+  let seededFromSip = false;
 
   const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
+  const safeNum = (v: number, fallback: number) => (Number.isFinite(v) ? v : fallback);
 
   $effect(() => {
-    if (!seeded && detectedMonthlySipPaise > 0) {
+    if (!seededFromSip && detectedMonthlySipPaise > 0) {
       monthlySipInr = Math.round(detectedMonthlySipPaise / 100);
-      seeded = true;
-    } else if (!seeded && monthlySipInr === 0) {
+      seededFromSip = true;
+    } else if (!seededFromSip && monthlySipInr === 0) {
       monthlySipInr = 25000;
-      seeded = true;
     }
   });
 
@@ -68,29 +68,37 @@
   }
 
   let reqSeq = 0;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   async function compute() {
     const seq = ++reqSeq;
     errorMsg = null;
+    const hY = Math.max(1, Math.min(40, Math.round(safeNum(horizonYears, 15))));
+    const cagr = Math.max(0, Math.min(40, safeNum(cagrPct, 12)));
+    const inf = Math.max(0, Math.min(20, safeNum(inflationPct, 6)));
+    const sip = Math.max(0, Math.round(safeNum(monthlySipInr, 0)));
+    const step = Math.max(0, Math.min(50, safeNum(stepUpPct, 0)));
+    const coast = Math.max(0, Math.min(hY, Math.round(safeNum(coastStopYears, 5))));
+    const custom = Math.max(0, Math.round(safeNum(customSipInr, 0)));
     const scenarios: SipScenario[] = [
       { id: 'stop_now', label: 'Stop SIP Now', kind: 'STOP_NOW' },
       {
         id: 'coast',
-        label: `Stop After ${coastStopYears}Y`,
+        label: `Stop After ${coast}Y`,
         kind: 'STOP_AFTER_YEARS',
-        stop_after_years: Math.max(0, Math.min(horizonYears, coastStopYears))
+        stop_after_years: coast
       },
       { id: 'continue', label: 'Continue Current', kind: 'CONTINUE_CURRENT' },
       {
         id: 'step_up',
-        label: `Step-Up ${stepUpPct}%/yr`,
+        label: `Step-Up ${step}%/yr`,
         kind: 'STEP_UP',
-        annual_step_up_bps: Math.round(stepUpPct * 100)
+        annual_step_up_bps: Math.round(step * 100)
       },
       {
         id: 'custom',
-        label: `Custom ₹${Math.round(customSipInr / 1000)}k`,
+        label: zenMode ? 'Custom SIP' : `Custom ₹${Math.round(custom / 1000)}k`,
         kind: 'CUSTOM',
-        monthly_sip_paise: Math.max(0, Math.round(customSipInr * 100)),
+        monthly_sip_paise: custom * 100,
         annual_step_up_bps: 0
       }
     ];
@@ -98,10 +106,10 @@
       const next = await runSipProjection({
         current_corpus_paise: Math.max(0, initialCorpusPaise),
         current_cost_basis_paise: Math.max(0, initialCostBasisPaise),
-        base_monthly_sip_paise: Math.max(0, Math.round(monthlySipInr * 100)),
-        horizon_years: Math.max(1, Math.min(40, horizonYears)),
-        expected_cagr_bps: Math.max(0, Math.min(4000, Math.round(cagrPct * 100))),
-        inflation_bps: Math.max(0, Math.min(2000, Math.round(inflationPct * 100))),
+        base_monthly_sip_paise: sip * 100,
+        horizon_years: hY,
+        expected_cagr_bps: Math.round(cagr * 100),
+        inflation_bps: Math.round(inf * 100),
         annual_ltcg_harvest: annualHarvest,
         scenarios
       });
@@ -122,7 +130,11 @@
     void coastStopYears;
     void customSipInr;
     void annualHarvest;
-    void compute();
+    void zenMode;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      void compute();
+    }, 60);
   });
 
   const W = 640;
@@ -198,7 +210,7 @@
       </label>
       <label class="ctrl">
         <span>Current SIP (₹/mo)</span>
-        <input type="number" min="0" step="1000" bind:value={monthlySipInr} />
+        <input type="number" min="0" step="1000" data-sensitive="currency" bind:value={monthlySipInr} />
       </label>
       <label class="ctrl">
         <span>Step-Up %/yr</span>
@@ -210,7 +222,7 @@
       </label>
       <label class="ctrl">
         <span>Custom SIP (₹/mo)</span>
-        <input type="number" min="0" step="1000" bind:value={customSipInr} />
+        <input type="number" min="0" step="1000" data-sensitive="currency" bind:value={customSipInr} />
       </label>
       <label class="ctrl check-ctrl">
         <input type="checkbox" bind:checked={annualHarvest} />
@@ -227,7 +239,12 @@
         <svg viewBox="0 0 {W} {H}" class="proj-svg" role="img" aria-label="SIP scenario projection chart">
           {#each chart.gridYs as g (g.y)}
             <line x1={PAD_X} x2={W - 16} y1={g.y} y2={g.y} class="grid-line" />
+            <text x={PAD_X - 6} y={g.y + 3} text-anchor="end" class="axis-label" data-sensitive="currency">
+              {zenMode ? '••' : g.val >= 1_000_000_000 ? `${(g.val / 1_000_000_000).toFixed(1)}Cr` : `${Math.round(g.val / 10_000_000)}L`}
+            </text>
           {/each}
+          <text x={PAD_X} y={H - 3} class="axis-label">0Y</text>
+          <text x={W - 16} y={H - 3} text-anchor="end" class="axis-label">{result?.horizon_years ?? horizonYears}Y</text>
           {#each chart.lines as line (line.id)}
             <path d={line.d} fill="none" stroke={line.color} stroke-width="2.2" stroke-linecap="round" />
           {/each}
@@ -351,6 +368,11 @@
     stroke: var(--border-hair);
     stroke-width: 1;
     stroke-dasharray: 3 4;
+  }
+  .axis-label {
+    fill: var(--ink-muted);
+    font-size: 9px;
+    font-family: var(--font-mono);
   }
   .legend {
     display: flex;

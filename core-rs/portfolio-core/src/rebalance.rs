@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -186,9 +186,11 @@ pub fn build_trim_waterfall_for_buckets(
     target_trim_paise: i64,
     urgent: bool,
     allow_taxable: bool,
-    overweight_buckets: Option<&HashSet<String>>,
+    overweight_caps: Option<&HashMap<String, i64>>,
 ) -> WaterfallResult {
     let mut remaining = target_trim_paise.max(0);
+    let mut bucket_rem: Option<HashMap<&str, i64>> =
+        overweight_caps.map(|m| m.iter().map(|(k, &v)| (k.as_str(), v.max(0))).collect());
     let is_india_tax = policy.tax_jurisdiction == TaxJurisdiction::In;
     let mut exemption_left = if is_india_tax {
         summary.exemption_remaining_paise.max(0)
@@ -200,6 +202,7 @@ pub fn build_trim_waterfall_for_buckets(
     let mut satisfied: i64 = 0;
     let mut steps: Vec<WaterfallStep> = Vec::new();
     let mut skipped_exit_load = false;
+    let mut dampened_taxable = false;
 
     let mut role_by_isin: HashMap<&str, BucketRole> = HashMap::new();
     let mut bucket_id_by_isin: HashMap<&str, &str> = HashMap::new();
@@ -214,11 +217,18 @@ pub fn build_trim_waterfall_for_buckets(
         }
     }
 
-    // Group mutable working lots strictly FIFO per (folio_no, isin).
+    // Group mutable working lots strictly FIFO per (folio_no, isin), skipping reconciled errors.
     let mut fifo_queues: BTreeMap<(String, String), Vec<WorkingLot>> = BTreeMap::new();
     for lot in &summary.open_lots {
         let cur_val = lot.current_value_paise.unwrap_or(0);
         if cur_val <= 0 || lot.units_micros <= 0 {
+            continue;
+        }
+        let has_err = summary
+            .reconciliation_errors
+            .iter()
+            .any(|e| e.contains(&lot.isin) && e.contains(&lot.folio_no));
+        if has_err {
             continue;
         }
         fifo_queues
@@ -242,9 +252,9 @@ pub fn build_trim_waterfall_for_buckets(
     let mut next_idx: HashMap<(String, String), usize> = HashMap::new();
 
     let has_taxable_gains = is_india_tax
-        && (summary.realized_stcg_paise > 0
-            || summary.realized_non_112a_ltcg_paise > 0
-            || summary.realized_ltcg_paise > summary.exemption_limit_paise);
+        && (summary.net_stcg_paise > 0
+            || summary.net_non_112a_ltcg_paise > 0
+            || summary.net_112a_ltcg_paise > summary.exemption_limit_paise);
     let dampen_bps = i128::from(policy.triggers.taxable_trim_fraction_bps.min(BPS_TOTAL));
 
     let tiers: &[WaterfallTier] = &[
@@ -272,18 +282,44 @@ pub fn build_trim_waterfall_for_buckets(
             continue;
         }
 
-        // Apply v3.0 taxable-trim dampening as a cap for the taxable tier without
-        // mutating the true unmet `remaining` balance (keeps target == satisfied + deferred).
+        // Apply v3.0 taxable-trim dampening only on non-urgent trims (urgent exhausts
+        // 13% LTCG before touching 20.8% STCG).
         let mut tier_budget = remaining;
-        if tier == WaterfallTier::LtcgBeyondExemption && dampen_bps < i128::from(BPS_TOTAL) {
+        if tier == WaterfallTier::LtcgBeyondExemption
+            && !urgent
+            && dampen_bps < i128::from(BPS_TOTAL)
+        {
             let dampened = ((remaining as i128) * dampen_bps / i128::from(BPS_TOTAL)) as i64;
+            dampened_taxable = true;
             if dampened < policy.triggers.min_trade_paise {
                 continue;
             }
             tier_budget = dampened;
         }
 
-        let keys: Vec<(String, String)> = fifo_queues.keys().cloned().collect();
+        let mut keys: Vec<(String, String)> = fifo_queues.keys().cloned().collect();
+        if matches!(
+            tier,
+            WaterfallTier::LtcgBeyondExemption | WaterfallTier::StcgUrgent
+        ) {
+            keys.sort_by(|ka, kb| {
+                let front = |k: &(String, String)| {
+                    let idx = next_idx.get(k).copied().unwrap_or(0);
+                    fifo_queues.get(k).and_then(|q| q.get(idx))
+                };
+                match (front(ka), front(kb)) {
+                    (Some(a), Some(b)) => {
+                        let lhs = (a.unrealized_gain_paise as i128)
+                            * (b.current_value_paise.max(1) as i128);
+                        let rhs = (b.unrealized_gain_paise as i128)
+                            * (a.current_value_paise.max(1) as i128);
+                        lhs.cmp(&rhs).then_with(|| ka.cmp(kb))
+                    }
+                    _ => ka.cmp(kb),
+                }
+            });
+        }
+
         for key in keys {
             if tier_budget <= 0 {
                 break;
@@ -295,14 +331,19 @@ pub fn build_trim_waterfall_for_buckets(
             if role == BucketRole::Excluded {
                 continue;
             }
-            // Only allow selling LegacyPhaseOut lots + lots belonging to overweight active buckets.
+            let active_bucket_id = if role == BucketRole::Active {
+                bucket_id_by_isin.get(key.1.as_str()).copied()
+            } else {
+                None
+            };
+            // Only allow selling LegacyPhaseOut lots + overweight active buckets within their cap.
             if role == BucketRole::Active
-                && let Some(allowed) = overweight_buckets
+                && let Some(ref caps) = bucket_rem
             {
-                let in_overweight = bucket_id_by_isin
-                    .get(key.1.as_str())
-                    .is_some_and(|bid| allowed.contains(*bid));
-                if !in_overweight {
+                let cap_left = active_bucket_id
+                    .and_then(|bid| caps.get(bid).copied())
+                    .unwrap_or(0);
+                if cap_left <= 0 {
                     continue;
                 }
             }
@@ -352,7 +393,16 @@ pub fn build_trim_waterfall_for_buckets(
                     break;
                 }
 
-                let mut take_val = cur_val.min(tier_budget);
+                let bucket_cap = if role == BucketRole::Active
+                    && let Some(ref caps) = bucket_rem
+                {
+                    active_bucket_id
+                        .and_then(|bid| caps.get(bid).copied())
+                        .unwrap_or(0)
+                } else {
+                    i64::MAX
+                };
+                let mut take_val = cur_val.min(tier_budget).min(bucket_cap);
                 // Inside exemption tier, cap slice so it doesn't spill into taxable gains.
                 if tier == WaterfallTier::LtcgWithinExemption && gain > exemption_left && gain > 0 {
                     take_val = ((cur_val as i128) * (exemption_left as i128) / (gain as i128))
@@ -430,6 +480,13 @@ pub fn build_trim_waterfall_for_buckets(
                 remaining -= take_val;
                 tier_budget -= take_val;
                 total_tax_drag += tax_drag;
+                if role == BucketRole::Active
+                    && let Some(ref mut caps) = bucket_rem
+                    && let Some(bid) = active_bucket_id
+                    && let Some(c) = caps.get_mut(bid)
+                {
+                    *c = (*c - take_val).max(0);
+                }
 
                 if lot.current_value_paise <= 0 || lot.units_micros <= 0 {
                     next_idx.insert(key.clone(), idx + 1);
@@ -445,6 +502,11 @@ pub fn build_trim_waterfall_for_buckets(
             Some("Deferred remaining trim to avoid AMC exit load on recent FIFO lots.".to_string())
         } else if !allow_taxable {
             Some("Deferred remaining trim to stay within ₹0 tax budget.".to_string())
+        } else if dampened_taxable {
+            Some(
+                "Deferred remaining taxable trim per taxable_trim_fraction_bps dampening."
+                    .to_string(),
+            )
         } else {
             Some("Deferred remaining trim (no eligible non-STCG lots available).".to_string())
         }
@@ -504,13 +566,14 @@ pub fn route_trim_proceeds(
         let eff_cur = row
             .current_value_paise
             .saturating_add(row.suggested_buy_paise);
+        let target_val = ((active_corpus_paise as i128) * i128::from(row.target_bps)
+            / i128::from(BPS_TOTAL)) as i64;
+        let mut def = (target_val - eff_cur).max(0);
         if liq {
             liquid_idx = Some(i);
             max_liquid_headroom = (liquid_cap_val - eff_cur).max(0);
+            def = def.min(max_liquid_headroom);
         }
-        let target_val = ((active_corpus_paise as i128) * i128::from(row.target_bps)
-            / i128::from(BPS_TOTAL)) as i64;
-        let def = (target_val - eff_cur).max(0);
         deficits[i] = if def >= min_trade { def } else { 0 };
     }
 
@@ -696,11 +759,25 @@ pub fn plan_fresh_inflow(
             }
         }
 
-        if remaining >= min_trade
-            && let Some((idx, _)) = deficits.iter().enumerate().max_by_key(|(_, d)| *d)
-        {
-            buys[idx] += remaining;
-            remaining = 0;
+        if remaining >= min_trade {
+            // Distribute remaining strictly up to each bucket's unmet deficit (never overshoot).
+            let mut unmet_order: Vec<(usize, i64)> = deficits
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| (i, (d - buys[i]).max(0)))
+                .filter(|&(_, u)| u > 0)
+                .collect();
+            unmet_order.sort_by(|a, b| b.1.cmp(&a.1));
+            for (idx, unmet) in unmet_order {
+                if remaining < min_trade {
+                    break;
+                }
+                let add = remaining.min(unmet);
+                if add >= min_trade || (buys[idx] > 0 && add > 0) {
+                    buys[idx] += add;
+                    remaining -= add;
+                }
+            }
         }
     }
 
@@ -1057,7 +1134,7 @@ mod tests {
     fn waterfall_never_sells_underweight_bucket_or_double_sells_partial_lot() {
         let mut policy = test_policy();
         policy.triggers.taxable_trim_fraction_bps = 10_000; // no dampening so remaining hits tier 3
-        let mut overweight = HashSet::new();
+        let mut overweight = std::collections::HashSet::new();
         overweight.insert("core".to_string());
 
         let summary = FifoTaxSummary {
@@ -1120,7 +1197,7 @@ mod tests {
             40_000_000,
             false,
             true,
-            Some(&overweight),
+            Some(&overweight.into_iter().map(|id| (id, 40_000_000)).collect()),
         );
         assert!(wf.steps.iter().all(|s| s.isin == "INF_CORE_1"));
         assert_eq!(wf.satisfied_amount_paise, 40_000_000);
