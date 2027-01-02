@@ -1,8 +1,10 @@
 <script lang="ts">
-  import type { BucketPlanRow } from '../desktop-api';
+  import type { BucketConfig, BucketPlanRow } from '../desktop-api';
+  import { fmtMoney as formatCachedMoney, fmtPct } from '../formatters';
 
   interface Props {
     rows: BucketPlanRow[];
+    buckets?: BucketConfig[];
     inflowPaise: number;
     unallocatedCashPaise?: number;
     currency?: string;
@@ -11,6 +13,7 @@
 
   let {
     rows = [],
+    buckets = [],
     inflowPaise = 0,
     unallocatedCashPaise = 0,
     currency = 'INR',
@@ -18,24 +21,12 @@
   }: Props = $props();
 
   const totalBuyPaise = $derived(rows.reduce((sum, r) => sum + r.suggested_buy_paise, 0));
-
-  function fmtMoney(paise: number): string {
-    if (zenMode) return '••••••';
-    return new Intl.NumberFormat('en-IN', {
-      style: 'currency',
-      currency,
-      maximumFractionDigits: 0
-    }).format(paise / 100);
-  }
-
-  function fmtPct(bps: number): string {
-    return `${(bps / 100).toFixed(1)}%`;
-  }
+  const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
 
   function statusLabel(status: BucketPlanRow['status']): string {
-    if (status === 'UNDERWEIGHT') return '▼ Buy';
-    if (status === 'OVERWEIGHT') return '▲ Over';
-    return '✓ OK';
+    if (status === 'UNDERWEIGHT') return 'Buy';
+    if (status === 'OVERWEIGHT') return 'Over';
+    return 'OK';
   }
 </script>
 
@@ -43,13 +34,13 @@
   <div class="wf-header">
     <div>
       <h4>Rebalance Waterfall</h4>
-      <p class="wf-sub">Starting allocation → New money → Post-investment impact</p>
+      <p class="wf-sub">Starting allocation → New money → Post-investment impact (shaded zone = safe band)</p>
     </div>
-    <div class="wf-summary">
-      <span>Inflow: <strong>{fmtMoney(inflowPaise)}</strong></span>
-      <span>Allocated: <strong>{fmtMoney(totalBuyPaise)}</strong></span>
+    <div class="wf-summary tnum">
+      <span>Inflow: <strong class="mono" data-sensitive="currency">{fmtMoney(inflowPaise)}</strong></span>
+      <span>Allocated: <strong class="mono" data-sensitive="currency">{fmtMoney(totalBuyPaise)}</strong></span>
       {#if unallocatedCashPaise > 0}
-        <span class="wf-cash">Cash left: {fmtMoney(unallocatedCashPaise)}</span>
+        <span class="wf-cash">Cash left: <span class="mono" data-sensitive="currency">{fmtMoney(unallocatedCashPaise)}</span></span>
       {/if}
     </div>
   </div>
@@ -59,24 +50,35 @@
       <span>Bucket</span>
       <span>Before → After</span>
       <span>Action</span>
-      <span>Impact</span>
+      <span class="wf-head-right">Impact Δ</span>
     </div>
 
     {#each rows as row (row.bucket_id)}
       {@const deltaBps = row.after_inflow_bps - row.current_bps}
+      {@const cfg = buckets.find((b) => b.id === row.bucket_id)}
+      {@const lowPct = Math.max(0, (row.target_bps - (cfg?.band_lower_bps ?? 0)) / 100)}
+      {@const highPct = Math.min(100, (row.target_bps + (cfg?.band_upper_bps ?? 0)) / 100)}
+      {@const bandWidth = Math.max(0, highPct - lowPct)}
       <div class="wf-row">
         <div class="wf-name">
           <span class="dot dot-{row.status.toLowerCase()}"></span>
-          <span>{row.name}</span>
+          <span class="wf-label">{row.name}</span>
         </div>
 
         <div class="wf-track-wrap">
           <div class="wf-track">
+            {#if bandWidth > 0}
+              <div
+                class="wf-band"
+                style="left: {lowPct}%; width: {bandWidth}%"
+                title="Safe band: {lowPct.toFixed(1)}% – {highPct.toFixed(1)}%"
+              ></div>
+            {/if}
             <div class="wf-before" style="width: {Math.min(100, row.current_bps / 100)}%"></div>
             <div class="wf-after" style="width: {Math.min(100, row.after_inflow_bps / 100)}%"></div>
             <div class="wf-target" style="left: {Math.min(100, row.target_bps / 100)}%"></div>
           </div>
-          <div class="wf-caption">
+          <div class="wf-caption tnum">
             {fmtPct(row.current_bps)} → <strong>{fmtPct(row.after_inflow_bps)}</strong>
             <span class="wf-target-label">(target {fmtPct(row.target_bps)})</span>
           </div>
@@ -84,15 +86,15 @@
 
         <div class="wf-action">
           {#if row.suggested_buy_paise > 0}
-            <span class="pill pill-buy">+{fmtMoney(row.suggested_buy_paise)}</span>
+            <span class="pill pill-buy mono" data-sensitive="currency">+{fmtMoney(row.suggested_buy_paise)}</span>
           {:else if row.suggested_sell_paise > 0}
-            <span class="pill pill-sell">−{fmtMoney(row.suggested_sell_paise)} Trim</span>
+            <span class="pill pill-sell mono" data-sensitive="currency">−{fmtMoney(row.suggested_sell_paise)} Trim</span>
           {:else}
             <span class="pill pill-hold">{statusLabel(row.status)}</span>
           {/if}
         </div>
 
-        <div class="wf-delta" class:delta-up={deltaBps > 0} class:delta-down={deltaBps < 0}>
+        <div class="wf-delta mono" class:delta-up={deltaBps > 0} class:delta-down={deltaBps < 0}>
           {deltaBps > 0 ? '+' : ''}{(deltaBps / 100).toFixed(1)}%
         </div>
       </div>
@@ -105,8 +107,9 @@
     container-type: inline-size;
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 0.85rem;
   }
+
   .wf-header {
     display: flex;
     justify-content: space-between;
@@ -114,143 +117,204 @@
     flex-wrap: wrap;
     gap: 0.5rem;
   }
+
   .wf-header h4 {
     margin: 0;
-    font-size: 0.95rem;
+    font-size: 1rem;
+    color: var(--ink-primary);
   }
+
   .wf-sub {
     margin: 0.15rem 0 0;
-    font-size: 0.78rem;
-    opacity: 0.72;
+    font-size: 0.8rem;
+    color: var(--ink-muted);
   }
+
   .wf-summary {
     display: flex;
-    gap: 0.85rem;
-    font-size: 0.8rem;
+    gap: 0.9rem;
+    font-size: 0.84rem;
+    color: var(--ink-secondary);
     flex-wrap: wrap;
   }
+
   .wf-cash {
-    color: #e0af68;
+    color: var(--state-warn);
   }
+
   .wf-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
+    display: grid;
+    grid-template-columns: minmax(140px, 1.2fr) minmax(220px, 2.2fr) minmax(110px, 0.9fr) minmax(72px, 0.55fr);
+    gap: 0.5rem 0.85rem;
+    align-items: center;
   }
+
   .wf-row {
     display: grid;
-    grid-template-columns: 1.2fr 2fr 0.9fr 0.6fr;
-    gap: 0.75rem;
+    grid-template-columns: subgrid;
+    grid-column: 1 / -1;
     align-items: center;
-    padding: 0.45rem 0.5rem;
-    border-radius: 0.5rem;
-    background: rgba(255, 255, 255, 0.03);
+    padding: 0.6rem 0.75rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-canvas);
+    border: 1px solid var(--border-hair);
   }
+
   .wf-head {
     background: transparent;
-    font-size: 0.72rem;
+    border: none;
+    font-size: 0.75rem;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    opacity: 0.65;
-    padding-bottom: 0.2rem;
+    color: var(--ink-muted);
+    padding: 0.1rem 0.75rem;
   }
+
+  .wf-head-right {
+    text-align: right;
+  }
+
   .wf-name {
     display: flex;
     align-items: center;
-    gap: 0.45rem;
+    gap: 0.5rem;
     font-weight: 500;
-    font-size: 0.88rem;
+    font-size: 0.9rem;
+    color: var(--ink-primary);
+    min-width: 0;
   }
+
+  .wf-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .dot {
     width: 8px;
     height: 8px;
-    border-radius: 999px;
+    border-radius: 50%;
     flex-shrink: 0;
   }
+
   .dot-underweight {
-    background: #7dcfff;
+    background: var(--state-action);
   }
+
   .dot-balanced {
-    background: #73dac6;
+    background: var(--state-ok);
   }
+
   .dot-overweight {
-    background: #e0af68;
+    background: var(--state-warn);
   }
+
   .wf-track-wrap {
     display: flex;
     flex-direction: column;
-    gap: 0.2rem;
+    gap: 0.25rem;
+    min-width: 0;
   }
+
   .wf-track {
     position: relative;
-    height: 0.55rem;
-    background: rgba(255, 255, 255, 0.08);
-    border-radius: 999px;
+    height: 0.68rem;
+    background: color-mix(in oklch, var(--ink-primary) 7%, transparent);
+    border-radius: var(--radius-pill);
     overflow: hidden;
   }
+
+  .wf-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in oklch, var(--state-ok) 18%, transparent);
+    border-left: 1px dashed color-mix(in oklch, var(--state-ok) 45%, transparent);
+    border-right: 1px dashed color-mix(in oklch, var(--state-ok) 45%, transparent);
+  }
+
   .wf-before {
     position: absolute;
     inset: 0 auto 0 0;
-    background: #7dcfff;
-    opacity: 0.5;
+    background: var(--bucket-core);
+    opacity: 0.42;
+    transition: width 240ms var(--ease-snappy);
   }
+
   .wf-after {
     position: absolute;
     inset: 0 auto 0 0;
     background: var(--state-ok);
-    transition: width 220ms var(--ease-snappy);
+    transition: width 240ms var(--ease-snappy);
+    opacity: 0.88;
   }
+
   .wf-target {
     position: absolute;
     top: 0;
     bottom: 0;
     width: 2px;
     background: var(--state-warn);
+    z-index: 2;
   }
+
   .wf-caption {
-    font-size: 0.75rem;
+    font-size: 0.78rem;
     color: var(--ink-secondary);
-    font-variant-numeric: tabular-nums;
   }
+
   .wf-target-label {
     color: var(--ink-muted);
     margin-left: 0.25rem;
   }
+
   .pill {
     display: inline-block;
-    padding: 0.2rem 0.5rem;
-    border-radius: 999px;
-    font-size: 0.75rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.78rem;
     font-weight: 600;
+    white-space: nowrap;
   }
+
   .pill-buy {
     background: var(--state-ok-soft);
     color: var(--state-ok);
   }
+
   .pill-sell {
     background: var(--state-warn-soft);
     color: var(--state-warn);
   }
+
   .pill-hold {
     background: color-mix(in oklch, var(--ink-primary) 8%, transparent);
     color: var(--ink-secondary);
   }
+
   .wf-delta {
     text-align: right;
-    font-size: 0.82rem;
-    font-variant-numeric: tabular-nums;
+    font-size: 0.86rem;
     color: var(--ink-secondary);
+    white-space: nowrap;
   }
+
   .delta-up {
     color: var(--state-ok);
     font-weight: 600;
   }
+
   .delta-down {
     color: var(--state-warn);
   }
-  @container (max-width: 560px) {
+
+  @container (max-width: 600px) {
+    .wf-grid {
+      grid-template-columns: 1fr 1fr;
+    }
     .wf-row {
       grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
     }
     .wf-head {
       display: none;

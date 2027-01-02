@@ -1,15 +1,18 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { Search, RefreshCw, Eye, EyeOff, KeyRound } from '@lucide/svelte';
   import OverviewTab from './tabs/OverviewTab.svelte';
   import BucketsTab from './tabs/BucketsTab.svelte';
   import ImportTab from './tabs/ImportTab.svelte';
   import TaxLotsTab from './tabs/TaxLotsTab.svelte';
   import ProjectionsTab from './tabs/ProjectionsTab.svelte';
+  import SidebarRail, { type WorkspaceTab } from './shell/SidebarRail.svelte';
+  import CommandPalette from './shell/CommandPalette.svelte';
+  import { toasts } from '../state/toast.svelte';
   import {
     computeRealValuations,
     detectRecurringSip,
-    groupTaxLots,
-    mergeParsedCasResults
+    groupTaxLots
   } from '../state/portfolio-helpers';
   import {
     AuthError,
@@ -18,54 +21,43 @@
     savePolicy,
     planFreshInflow,
     buildTrimWaterfall,
-    previewCsvImport,
-    commitCsvImport,
-    commitParsedTransactions,
-    undoImportBatch,
-    clearAllTransactions,
     getNavCacheStatus,
     getFifoTaxSummary,
     syncAmfiNavs,
-    ingestAmfiNavTxt,
-    parseCasPdf,
     isDesktopApp,
-    type BucketConfig,
     type PolicyConfig,
     type RebalancePlan,
     type WaterfallResult,
-    type CsvImportPreview,
     type NavCacheStatus,
     type FifoTaxSummary,
-    type BucketValuation,
-    type ParsedCasText
+    type BucketValuation
   } from '../desktop-api';
-
-  type WorkspaceTab = 'overview' | 'buckets' | 'import' | 'tax' | 'projections';
-
-  const PALETTE = [
-    'var(--bucket-core)',
-    'var(--bucket-satellite)',
-    'var(--bucket-gold)',
-    'var(--bucket-liquid)',
-    'var(--bucket-legacy)',
-    'var(--state-action)'
-  ];
 
   interface Props {
     initialValuations?: BucketValuation[];
     zenMode?: boolean;
     reconnectKey?: number;
+    hasToken?: boolean;
     onAuthRequired?: () => void;
+    onOpenToken?: () => void;
   }
 
   let {
     initialValuations = [],
     zenMode = $bindable(false),
     reconnectKey = 0,
-    onAuthRequired
+    hasToken = false,
+    onAuthRequired,
+    onOpenToken
   }: Props = $props();
 
   let activeTab = $state<WorkspaceTab>('overview');
+  let manualCollapsed = $state(
+    typeof window !== 'undefined' ? window.localStorage.getItem('pos_rail_collapsed') === '1' : false
+  );
+  let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const railCollapsed = $derived(manualCollapsed || (viewportWidth >= 760 && viewportWidth < 1120));
+  let paletteOpen = $state(false);
   let loading = $state(true);
   let policy = $state<PolicyConfig | null>(null);
   let planRequestSeq = 0;
@@ -79,24 +71,9 @@
   let statusMessage = $state<string | null>(null);
   let errorMessage = $state<string | null>(null);
 
-  // Import state
-  let csvText = $state('');
-  let csvPreview = $state<CsvImportPreview | null>(null);
-  let lastBatchId = $state<string | null>(null);
-  let casFiles = $state<File[]>([]);
-  let casPassword = $state('');
-  let casParsing = $state(false);
-  let casCommitting = $state(false);
-  let casResult = $state<ParsedCasText | null>(null);
   let syncingNavs = $state(false);
-  let manualNavText = $state('');
-  let confirmClearLedger = $state(false);
+  let discoveredSchemes = $state<Array<{ isin: string; name: string }>>([]);
 
-  const activeTargetSumBps = $derived(
-    (policy?.buckets ?? [])
-      .filter((b) => b.role === 'ACTIVE')
-      .reduce((acc, b) => acc + Number(b.target_bps || 0), 0)
-  );
   const hasRealHoldings = $derived(
     initialValuations.length > 0 || (fifoSummary?.open_lots.length ?? 0) > 0
   );
@@ -109,8 +86,8 @@
   });
   const discoveredUnmappedIsins = $derived.by(() => {
     const map = new Map<string, string>();
-    for (const s of casResult?.schemes ?? []) {
-      if (!allMappedIsins.has(s.isin)) map.set(s.isin, s.scheme_name || s.isin);
+    for (const s of discoveredSchemes) {
+      if (!allMappedIsins.has(s.isin)) map.set(s.isin, s.name || s.isin);
     }
     for (const isin of fifoSummary?.unmapped_isins ?? []) {
       if (!allMappedIsins.has(isin) && !map.has(isin)) map.set(isin, isin);
@@ -122,8 +99,8 @@
     for (const b of policy?.buckets ?? []) {
       for (const s of b.schemes) map.set(s.isin, s.name);
     }
-    for (const s of casResult?.schemes ?? []) {
-      if (!map.has(s.isin)) map.set(s.isin, s.scheme_name);
+    for (const s of discoveredSchemes) {
+      if (!map.has(s.isin)) map.set(s.isin, s.name);
     }
     return map;
   });
@@ -224,163 +201,24 @@
     }
   }
 
-  function addBucket() {
-    if (!policy) return;
-    const idx = policy.buckets.length + 1;
-    const next: BucketConfig = {
-      id: `bucket_${Date.now().toString(36)}`,
-      name: `New Bucket ${idx}`,
-      color: PALETTE[(idx - 1) % PALETTE.length],
-      role: 'ACTIVE',
-      target_bps: 0,
-      band_lower_bps: 500,
-      band_upper_bps: 500,
-      is_liquid_sink: false,
-      schemes: []
-    };
-    policy.buckets = [...policy.buckets, next];
-  }
-
-  function removeBucket(id: string) {
-    if (!policy) return;
-    policy.buckets = policy.buckets.filter((b) => b.id !== id);
-  }
-
-  function assignSchemeToBucket(
-    isin: string,
-    name: string,
-    bucketId: string,
-    taxCategory = 'EQUITY_DOMESTIC',
-    exitLoadDays = 0
-  ) {
-    if (!policy) return;
-    const cleanIsin = isin.trim().toUpperCase();
-    if (!cleanIsin || !bucketId) return;
-    errorMessage = null;
-    for (const b of policy.buckets) {
-      b.schemes = b.schemes.filter((s) => s.isin !== cleanIsin);
-    }
-    const target = policy.buckets.find((b) => b.id === bucketId);
-    if (!target) return;
-    target.schemes = [
-      ...target.schemes,
-      {
-        isin: cleanIsin,
-        name: name.trim() || cleanIsin,
-        weight_bps: 0,
-        tax_category: taxCategory,
-        exit_load_days: Math.max(0, Number(exitLoadDays) || 0)
-      }
-    ];
-    statusMessage = `Assigned ${cleanIsin} to "${target.name}" — click Save Policy to persist.`;
-  }
-
-  function removeScheme(bucketId: string, isin: string) {
-    const target = policy?.buckets.find((b) => b.id === bucketId);
-    if (target) target.schemes = target.schemes.filter((s) => s.isin !== isin);
-  }
-
-  async function handleSavePolicy() {
-    if (!policy) return;
+  async function handleSavePolicy(nextPolicy: PolicyConfig) {
     errorMessage = null;
     statusMessage = null;
     try {
-      policy = await savePolicy(policy);
+      policy = await savePolicy(nextPolicy);
       statusMessage = 'Buckets & scheme mappings saved locally to SQLite.';
+      toasts.push('Policy saved to local SQLite.', 'ok');
       await reloadFifo();
     } catch (err) {
       handleError(err);
     }
   }
 
-  async function handlePreviewCsv() {
+  async function handleLedgerChanged(msg: string, nextNav?: NavCacheStatus) {
     errorMessage = null;
-    statusMessage = null;
-    try {
-      csvPreview = await previewCsvImport(csvText);
-    } catch (err) {
-      handleError(err);
-    }
-  }
-
-  async function handleCommitCsv() {
-    errorMessage = null;
-    try {
-      const res = await commitCsvImport(csvText, 'generic_csv');
-      if (res.inserted_count > 0) {
-        lastBatchId = res.batch_id;
-        statusMessage = `Imported ${res.inserted_count} new transactions (${res.skipped_duplicates} duplicates skipped).`;
-        csvPreview = null;
-        await reloadFifo();
-      } else {
-        statusMessage = `No new transactions to import (${res.skipped_duplicates} duplicates skipped).`;
-      }
-    } catch (err) {
-      handleError(err);
-    }
-  }
-
-  async function handleCommitCasTransactions() {
-    if (!casResult || casResult.transactions.length === 0) return;
-    casCommitting = true;
-    errorMessage = null;
-    statusMessage = null;
-    try {
-      const res = await commitParsedTransactions(casResult.transactions, 'cas_pdf');
-      const baseMsg =
-        res.inserted_count > 0
-          ? `Merged ${res.inserted_count} new CAS transactions (${res.skipped_duplicates} overlapping duplicates skipped).`
-          : `All ${res.skipped_duplicates} CAS transactions were already in your ledger (0 new rows added).`;
-      if (res.inserted_count > 0) {
-        lastBatchId = res.batch_id;
-        casResult = null;
-      }
-      try {
-        await reloadFifo();
-        statusMessage = baseMsg;
-      } catch (fifoErr) {
-        const msg = fifoErr instanceof Error ? fifoErr.message : String(fifoErr);
-        if (msg.toLowerCase().includes('sell exceeds holdings')) {
-          statusMessage = `${baseMsg} Some sells are waiting on older purchases — upload your earlier CAS PDF now to complete the FIFO history.`;
-          errorMessage = null;
-        } else {
-          throw fifoErr;
-        }
-      }
-    } catch (err) {
-      handleError(err);
-    } finally {
-      casCommitting = false;
-    }
-  }
-
-  async function handleUndoLastImport() {
-    if (!lastBatchId) return;
-    errorMessage = null;
-    try {
-      const res = await undoImportBatch(lastBatchId);
-      statusMessage = `Undid import batch (${res.deleted_transactions} transactions removed).`;
-      lastBatchId = null;
-      await reloadFifo();
-    } catch (err) {
-      handleError(err);
-    }
-  }
-
-  async function handleClearAllTransactions() {
-    errorMessage = null;
-    statusMessage = null;
-    try {
-      const deleted = await clearAllTransactions();
-      confirmClearLedger = false;
-      lastBatchId = null;
-      casResult = null;
-      csvPreview = null;
-      statusMessage = `Cleared ${deleted} transactions. Your buckets, scheme mappings, and NAV cache were kept intact.`;
-      await reloadFifo();
-    } catch (err) {
-      handleError(err);
-    }
+    statusMessage = msg;
+    if (nextNav) navStatus = nextNav;
+    await reloadFifo();
   }
 
   async function handleSyncNavs() {
@@ -390,6 +228,7 @@
     try {
       navStatus = await syncAmfiNavs();
       statusMessage = `Synced ${navStatus.cached_count} AMFI NAV entries (latest: ${navStatus.latest_nav_date ?? 'unknown'}).`;
+      toasts.push(`Synced ${navStatus.cached_count} AMFI NAVs.`, 'ok');
       await reloadFifo();
     } catch (err) {
       handleError(err);
@@ -398,64 +237,65 @@
     }
   }
 
-  async function handleManualNavImport() {
-    if (!manualNavText.trim()) return;
-    syncingNavs = true;
-    errorMessage = null;
-    statusMessage = null;
+  const TAB_TITLES: Record<WorkspaceTab, string> = {
+    overview: 'Overview',
+    tax: 'Tax Lots (FIFO)',
+    projections: 'Projections',
+    buckets: 'Buckets & Schemes',
+    import: 'Import'
+  };
+
+  const statusPill = $derived.by<{ label: string; tone: 'ok' | 'action' | 'warn' }>(() => {
+    if (navStatus?.stale) return { label: 'Stale NAV', tone: 'warn' };
+    if (plan?.verdict?.startsWith('Balanced')) return { label: 'Balanced', tone: 'ok' };
+    if (plan?.rows?.some((r) => r.status === 'OVERWEIGHT')) return { label: 'Overweight', tone: 'warn' };
+    if (plan?.rows?.some((r) => r.status === 'UNDERWEIGHT')) return { label: 'Underweight', tone: 'action' };
+    return { label: navStatus?.latest_nav_date ? 'Synced' : 'Setup', tone: 'action' };
+  });
+
+  const paletteSchemes = $derived.by(() =>
+    Array.from(schemeNameByIsin.entries()).map(([isin, name]) => ({ isin, name }))
+  );
+
+  function toggleSidebar() {
+    manualCollapsed = !manualCollapsed;
     try {
-      navStatus = await ingestAmfiNavTxt(manualNavText);
-      manualNavText = '';
-      statusMessage = `Imported ${navStatus.cached_count} AMFI NAV entries (latest: ${navStatus.latest_nav_date ?? 'unknown'}).`;
-      await reloadFifo();
-    } catch (err) {
-      handleError(err);
-    } finally {
-      syncingNavs = false;
+      window.localStorage.setItem('pos_rail_collapsed', manualCollapsed ? '1' : '0');
+    } catch {
+      // ignore storage errors
     }
   }
 
-  async function handleParseCasPdf() {
-    if (casFiles.length === 0) {
-      errorMessage = 'Please select one or more CAS PDF files first.';
-      return;
-    }
-    casParsing = true;
-    casResult = null;
-    errorMessage = null;
-    statusMessage = null;
-    try {
-      const parsedList: ParsedCasText[] = [];
-      for (const file of casFiles) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        parsedList.push(await parseCasPdf(bytes, casPassword));
-      }
-      casResult = mergeParsedCasResults(parsedList);
-      statusMessage = `Parsed ${casFiles.length} PDF${casFiles.length === 1 ? '' : 's'}: ${casResult.schemes.length} schemes and ${casResult.transactions.length} unique transactions ready to commit.`;
-    } catch (err) {
-      handleError(err);
-    } finally {
-      casPassword = '';
-      casParsing = false;
-    }
-  }
-
-  const TAB_ORDER: WorkspaceTab[] = ['overview', 'buckets', 'import', 'tax', 'projections'];
   function switchTab(nextTab: WorkspaceTab) {
     if (activeTab === nextTab) return;
     activeTab = nextTab;
     if (nextTab === 'overview') void refreshPlan();
   }
 
-  function handleTabKeydown(e: KeyboardEvent, idx: number) {
-    let next = idx;
-    if (e.key === 'ArrowRight') next = (idx + 1) % TAB_ORDER.length;
-    else if (e.key === 'ArrowLeft') next = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
-    else if (e.key === 'Home') next = 0;
-    else if (e.key === 'End') next = TAB_ORDER.length - 1;
-    else return;
-    e.preventDefault();
-    switchTab(TAB_ORDER[next]);
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      paletteOpen = !paletteOpen;
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === '1') switchTab('overview');
+    else if (e.key === '2') switchTab('tax');
+    else if (e.key === '3') switchTab('projections');
+    else if (e.key === '4') switchTab('buckets');
+    else if (e.key === '5') switchTab('import');
+    else if (e.key.toLowerCase() === 'z') zenMode = !zenMode;
+    else if (e.key === '[') toggleSidebar();
   }
 
   let lastReconnectKey = 0;
@@ -471,176 +311,342 @@
   });
 </script>
 
-<section class="panel" aria-label="Portfolio OS Workspace">
-  <header class="panel-header">
-    <div>
-      <h2>Portfolio Workspace</h2>
-      <p class="subtitle">
-        {isDesktopApp() ? 'Desktop IPC (offline-first)' : 'Local browser mode'} ·
-        {#if navStatus && navStatus.latest_nav_date}
-          NAV: {navStatus.latest_nav_date} ({navStatus.cached_count} schemes{navStatus.stale ? ', stale' : ''})
-        {:else}
-          NAV cache empty
+<svelte:window bind:innerWidth={viewportWidth} onkeydown={handleGlobalKeydown} />
+
+<div class="shell-grid" style="--active-rail-w: {railCollapsed ? '68px' : '224px'}">
+  <SidebarRail
+    {activeTab}
+    collapsed={railCollapsed}
+    unmappedCount={discoveredUnmappedIsins.length}
+    {navStatus}
+    isDesktop={isDesktopApp()}
+    onNavigate={switchTab}
+    onToggleCollapse={toggleSidebar}
+  />
+
+  <div class="shell-main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <h1 class="view-title">{TAB_TITLES[activeTab]}</h1>
+        <span class="status-pill status-{statusPill.tone}">{statusPill.label}</span>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          type="button"
+          class="cmd-trigger"
+          onclick={() => (paletteOpen = true)}
+          aria-label="Open command palette"
+        >
+          <Search size={14} strokeWidth={2} aria-hidden="true" />
+          <span class="cmd-trigger-text">Search…</span>
+          <kbd class="cmd-trigger-kbd">⌘K</kbd>
+        </button>
+
+        <button
+          type="button"
+          class="bar-btn"
+          disabled={syncingNavs}
+          onclick={handleSyncNavs}
+        >
+          <span class="bar-icon" class:spin={syncingNavs} aria-hidden="true">
+            <RefreshCw size={14} strokeWidth={2} />
+          </span>
+          <span class="bar-btn-label">{syncingNavs ? 'Syncing…' : 'Sync NAVs'}</span>
+        </button>
+
+        {#if !isDesktopApp() && onOpenToken}
+          <button
+            type="button"
+            class="bar-btn"
+            onclick={onOpenToken}
+          >
+            <KeyRound size={14} strokeWidth={2} aria-hidden="true" />
+            <span class="bar-btn-label">{hasToken ? 'Token' : 'Set Token'}</span>
+          </button>
         {/if}
-      </p>
-    </div>
-    <button type="button" class="btn-secondary" disabled={syncingNavs} onclick={handleSyncNavs}>
-      {syncingNavs ? 'Syncing NAVs...' : 'Sync AMFI NAVs'}
-    </button>
-  </header>
 
-  <div class="tabs" role="tablist" aria-label="Workspace Sections">
-    <button
-      id="tab-overview"
-      type="button"
-      role="tab"
-      aria-selected={activeTab === 'overview'}
-      aria-controls="panel-overview"
-      tabindex={activeTab === 'overview' ? 0 : -1}
-      class="tab"
-      class:tab-active={activeTab === 'overview'}
-      onclick={() => switchTab('overview')}
-      onkeydown={(e) => handleTabKeydown(e, 0)}
-    >
-      Overview
-    </button>
-    <button
-      id="tab-buckets"
-      type="button"
-      role="tab"
-      aria-selected={activeTab === 'buckets'}
-      aria-controls="panel-buckets"
-      tabindex={activeTab === 'buckets' ? 0 : -1}
-      class="tab"
-      class:tab-active={activeTab === 'buckets'}
-      onclick={() => switchTab('buckets')}
-      onkeydown={(e) => handleTabKeydown(e, 1)}
-    >
-      Buckets &amp; Schemes
-      {#if discoveredUnmappedIsins.length > 0}
-        <span class="badge-warn">{discoveredUnmappedIsins.length}</span>
-      {/if}
-    </button>
-    <button
-      id="tab-import"
-      type="button"
-      role="tab"
-      aria-selected={activeTab === 'import'}
-      aria-controls="panel-import"
-      tabindex={activeTab === 'import' ? 0 : -1}
-      class="tab"
-      class:tab-active={activeTab === 'import'}
-      onclick={() => switchTab('import')}
-      onkeydown={(e) => handleTabKeydown(e, 2)}
-    >
-      Import
-    </button>
-    <button
-      id="tab-tax"
-      type="button"
-      role="tab"
-      aria-selected={activeTab === 'tax'}
-      aria-controls="panel-tax"
-      tabindex={activeTab === 'tax' ? 0 : -1}
-      class="tab"
-      class:tab-active={activeTab === 'tax'}
-      onclick={() => switchTab('tax')}
-      onkeydown={(e) => handleTabKeydown(e, 3)}
-    >
-      Tax Lots (FIFO)
-    </button>
-    <button
-      id="tab-projections"
-      type="button"
-      role="tab"
-      aria-selected={activeTab === 'projections'}
-      aria-controls="panel-projections"
-      tabindex={activeTab === 'projections' ? 0 : -1}
-      class="tab"
-      class:tab-active={activeTab === 'projections'}
-      onclick={() => switchTab('projections')}
-      onkeydown={(e) => handleTabKeydown(e, 4)}
-    >
-      Projections
-    </button>
+        <button
+          type="button"
+          class="bar-btn"
+          class:zen-active={zenMode}
+          aria-pressed={zenMode}
+          title="Toggle Zen Blur (Z)"
+          onclick={() => (zenMode = !zenMode)}
+        >
+          {#if zenMode}
+            <Eye size={14} strokeWidth={2} aria-hidden="true" />
+          {:else}
+            <EyeOff size={14} strokeWidth={2} aria-hidden="true" />
+          {/if}
+          <span class="bar-btn-label">{zenMode ? 'Show' : 'Zen'}</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="scroll-pane">
+      <div class="canvas-inner panel">
+        {#if errorMessage}
+          <div class="alert alert-error" role="alert">{errorMessage}</div>
+        {/if}
+        {#if fifoSummary?.reconciliation_errors?.length && !errorMessage}
+          <div class="alert alert-error" role="alert">
+            Reconciliation mismatch: {fifoSummary.reconciliation_errors[0]}
+          </div>
+        {/if}
+        {#if statusMessage}
+          <div class="alert alert-ok" role="status">{statusMessage}</div>
+        {/if}
+
+        {#if loading}
+          <div class="card" role="status" aria-live="polite">
+            <p class="subtitle">Loading local portfolio ledger…</p>
+          </div>
+        {:else}
+          <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" hidden={activeTab !== 'overview'}>
+            <OverviewTab
+              {policy} {fifoSummary} {plan} {waterfall} {hasRealHoldings} {useSampleData}
+              {inflowInr} {detectedSip} {schemeNameByIsin} {zenMode}
+              onNavigate={(tab) => switchTab(tab)}
+              onInflowChange={(next) => { inflowInr = next; scheduleRefreshPlan(); }}
+              onToggleSampleData={(enabled) => { useSampleData = enabled; refreshPlan(); }}
+              onRefreshPlan={refreshPlan}
+            />
+          </div>
+          <div id="panel-buckets" role="tabpanel" aria-labelledby="tab-buckets" hidden={activeTab !== 'buckets'}>
+            {#if policy}
+              <BucketsTab
+                {policy}
+                {discoveredUnmappedIsins}
+                onSavePolicy={handleSavePolicy}
+                onValidationError={(msg) => (errorMessage = msg)}
+              />
+            {:else}
+              <div class="card"><p class="subtitle">Unable to load policy configuration.</p></div>
+            {/if}
+          </div>
+          <div id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden={activeTab !== 'import'}>
+            <ImportTab
+              {syncingNavs}
+              onLedgerChanged={handleLedgerChanged}
+              onDiscoveredSchemes={(schemes) => (discoveredSchemes = schemes)}
+              onError={handleError}
+            />
+          </div>
+          <div id="panel-tax" role="tabpanel" aria-labelledby="tab-tax" hidden={activeTab !== 'tax'}>
+            {#if fifoSummary}
+              <TaxLotsTab
+                {fifoSummary} {groupedTaxLots}
+                currency={policy?.base_currency || 'INR'} {zenMode}
+              />
+            {:else}
+              <div class="card"><p class="subtitle">Tax summary unavailable — check the alert above or import transactions first.</p></div>
+            {/if}
+          </div>
+          <div id="panel-projections" role="tabpanel" aria-labelledby="tab-projections" hidden={activeTab !== 'projections'}>
+            <ProjectionsTab
+              initialCorpusPaise={fifoSummary?.total_current_value_paise ?? 0}
+              initialCostBasisPaise={fifoSummary?.total_invested_paise ?? 0}
+              detectedMonthlySipPaise={detectedSip.totalMonthlyPaise}
+              currency={policy?.base_currency || 'INR'}
+              {zenMode}
+            />
+          </div>
+        {/if}
+      </div>
+    </main>
   </div>
+</div>
 
-  {#if errorMessage}
-    <div class="alert alert-error" role="alert">{errorMessage}</div>
-  {/if}
-  {#if fifoSummary?.reconciliation_errors?.length && !errorMessage}
-    <div class="alert alert-error" role="alert">
-      Reconciliation mismatch: {fifoSummary.reconciliation_errors[0]}
-    </div>
-  {/if}
-  {#if statusMessage}
-    <div class="alert alert-ok" role="status">{statusMessage}</div>
-  {/if}
+<CommandPalette
+  open={paletteOpen}
+  schemes={paletteSchemes}
+  {zenMode}
+  onClose={() => (paletteOpen = false)}
+  onNavigate={(tab) => switchTab(tab)}
+  onSyncNavs={() => void handleSyncNavs()}
+  onToggleZen={() => (zenMode = !zenMode)}
+  onToggleSidebar={toggleSidebar}
+/>
 
-  {#if loading}
-    <div class="card" role="status" aria-live="polite">
-      <p class="subtitle">Loading local portfolio ledger…</p>
-    </div>
-  {:else}
-    <div id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" hidden={activeTab !== 'overview'}>
-      <OverviewTab
-        {policy} {fifoSummary} {plan} {waterfall} {hasRealHoldings} {useSampleData}
-        {inflowInr} {detectedSip} {schemeNameByIsin} {zenMode}
-        onNavigate={(tab) => { activeTab = tab; if (tab === 'overview') refreshPlan(); }}
-        onInflowChange={(next) => { inflowInr = next; scheduleRefreshPlan(); }}
-        onToggleSampleData={(enabled) => { useSampleData = enabled; refreshPlan(); }}
-        onRefreshPlan={refreshPlan}
-      />
-    </div>
-    <div id="panel-buckets" role="tabpanel" aria-labelledby="tab-buckets" hidden={activeTab !== 'buckets'}>
-      {#if policy}
-        <BucketsTab
-          {policy} {activeTargetSumBps} {discoveredUnmappedIsins}
-          onAddBucket={addBucket} onRemoveBucket={removeBucket}
-          onAssignScheme={assignSchemeToBucket} onRemoveScheme={removeScheme}
-          onSavePolicy={handleSavePolicy}
-          onValidationError={(msg) => (errorMessage = msg)}
-        />
-      {:else}
-        <div class="card"><p class="subtitle">Unable to load policy configuration.</p></div>
-      {/if}
-    </div>
-    <div id="panel-import" role="tabpanel" aria-labelledby="tab-import" hidden={activeTab !== 'import'}>
-      <ImportTab
-        {csvText} {csvPreview} {lastBatchId} {casFiles} {casPassword} {casParsing}
-        {casCommitting} {casResult} {syncingNavs} {manualNavText} {confirmClearLedger}
-        onCasFilesChange={(files) => (casFiles = files)}
-        onCasPasswordChange={(pw) => (casPassword = pw)}
-        onParseCasPdf={handleParseCasPdf}
-        onCommitCasTransactions={handleCommitCasTransactions}
-        onCsvTextChange={(text) => (csvText = text)}
-        onPreviewCsv={handlePreviewCsv}
-        onCommitCsv={handleCommitCsv}
-        onUndoLastImport={handleUndoLastImport}
-        onManualNavTextChange={(text) => (manualNavText = text)}
-        onManualNavImport={handleManualNavImport}
-        onSetConfirmClear={(val) => (confirmClearLedger = val)}
-        onClearAllTransactions={handleClearAllTransactions}
-      />
-    </div>
-    <div id="panel-tax" role="tabpanel" aria-labelledby="tab-tax" hidden={activeTab !== 'tax'}>
-      {#if fifoSummary}
-        <TaxLotsTab
-          {fifoSummary} {groupedTaxLots}
-          currency={policy?.base_currency || 'INR'} {zenMode}
-        />
-      {:else}
-        <div class="card"><p class="subtitle">Tax summary unavailable — check the alert above or import transactions first.</p></div>
-      {/if}
-    </div>
-    <div id="panel-projections" role="tabpanel" aria-labelledby="tab-projections" hidden={activeTab !== 'projections'}>
-      <ProjectionsTab
-        initialCorpusPaise={fifoSummary?.total_current_value_paise ?? 0}
-        initialCostBasisPaise={fifoSummary?.total_invested_paise ?? 0}
-        detectedMonthlySipPaise={detectedSip.totalMonthlyPaise}
-        currency={policy?.base_currency || 'INR'}
-        {zenMode}
-      />
-    </div>
-  {/if}
-</section>
+<style>
+  .shell-grid {
+    display: grid;
+    grid-template-columns: var(--active-rail-w) minmax(0, 1fr);
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+  }
+
+  .shell-main {
+    display: grid;
+    grid-template-rows: var(--topbar-h) minmax(0, 1fr);
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .topbar {
+    height: var(--topbar-h);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0 1.75rem;
+    border-bottom: 1px solid var(--border-hair);
+    background: color-mix(in oklch, var(--bg-canvas) 88%, transparent);
+    backdrop-filter: blur(10px);
+    min-width: 0;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 0.7rem;
+    min-width: 0;
+  }
+
+  .view-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--ink-primary);
+    white-space: nowrap;
+  }
+
+  .status-pill {
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.16rem 0.55rem;
+    border-radius: var(--radius-pill);
+    white-space: nowrap;
+  }
+
+  .status-ok {
+    background: var(--state-ok-soft);
+    color: var(--state-ok);
+  }
+
+  .status-action {
+    background: var(--state-action-soft);
+    color: var(--state-action);
+  }
+
+  .status-warn {
+    background: var(--state-warn-soft);
+    color: var(--state-warn);
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+  }
+
+  .cmd-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.34rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-hair);
+    background: var(--bg-surface);
+    color: var(--ink-muted);
+    font-size: 0.84rem;
+  }
+
+  @media (hover: hover) {
+    .cmd-trigger:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+    }
+  }
+
+  .cmd-trigger-kbd {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    padding: 0.04rem 0.32rem;
+    border-radius: var(--radius-xs);
+    background: var(--bg-elevated);
+    color: var(--ink-secondary);
+    line-height: 1.25;
+  }
+
+  .bar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.36rem 0.68rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg-surface);
+    color: var(--ink-secondary);
+    font-size: 0.84rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  @media (hover: hover) {
+    .bar-btn:hover:not(:disabled) {
+      background: var(--bg-elevated);
+      color: var(--ink-primary);
+    }
+  }
+
+  .bar-btn.zen-active {
+    background: var(--state-warn-soft);
+    border-color: color-mix(in oklch, var(--state-warn) 45%, transparent);
+    color: var(--state-warn);
+  }
+
+  .bar-icon {
+    display: grid;
+    place-items: center;
+  }
+
+  @keyframes spin360 {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .spin {
+    animation: spin360 900ms linear infinite;
+  }
+
+  .scroll-pane {
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+    padding: 1.5rem 2rem 3rem;
+    min-width: 0;
+  }
+
+  .canvas-inner {
+    width: 100%;
+    max-width: var(--container);
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+  }
+
+  @media (max-width: 759px) {
+    .shell-grid {
+      grid-template-columns: 1fr;
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+    .topbar {
+      padding: 0 1rem;
+    }
+    .cmd-trigger-text,
+    .cmd-trigger-kbd,
+    .bar-btn-label {
+      display: none;
+    }
+    .scroll-pane {
+      padding: 1rem 1rem 2.25rem;
+    }
+  }
+</style>

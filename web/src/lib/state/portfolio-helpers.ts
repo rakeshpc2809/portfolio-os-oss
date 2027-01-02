@@ -39,22 +39,12 @@ export interface DetectedSipSummary {
   byScheme: DetectedSipScheme[];
 }
 
+import { fmtMoney, fmtUnits, fmtPct } from '../formatters';
+
+export { fmtUnits, fmtPct };
+
 export function fmtCurrency(paise: number, currency = 'INR', zenMode = false): string {
-  if (zenMode) return '••••••';
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: currency || 'INR',
-    maximumFractionDigits: 0
-  }).format(paise / 100);
-}
-
-export function fmtUnits(micros: number, zenMode = false): string {
-  if (zenMode) return '••••';
-  return (micros / 1_000_000).toFixed(3);
-}
-
-export function fmtPct(bps: number): string {
-  return `${(bps / 100).toFixed(1)}%`;
+  return fmtMoney(paise, currency, zenMode);
 }
 
 export function computeRealValuations(

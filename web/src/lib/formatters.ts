@@ -63,3 +63,12 @@ export function formatCompactINR(val: number | null | undefined, quietMode = fal
   }
   return formatINR(val, quietMode);
 }
+
+export function fmtUnits(micros: number, zenMode = false): string {
+  if (zenMode) return '••••';
+  return (micros / 1_000_000).toFixed(3);
+}
+
+export function fmtPct(bps: number): string {
+  return `${(bps / 100).toFixed(1)}%`;
+}

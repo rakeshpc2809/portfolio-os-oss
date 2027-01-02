@@ -46,9 +46,23 @@
   let result = $state<ProjectionResult | null>(null);
   let errorMsg = $state<string | null>(null);
   let hoveredYear = $state<number | null>(null);
-  let seededFromSip = false;
+  let userEditedSip = $state(false);
+  let chartBoxEl = $state<HTMLDivElement | null>(null);
+  let chartW = $state(920);
+  let hiddenScenarioIds = $state<string[]>([]);
 
-  const crosshairX = new Spring(48, { stiffness: 0.25, damping: 0.72 });
+  $effect(() => {
+    if (!chartBoxEl) return;
+    const syncWidth = () => {
+      const w = chartBoxEl?.clientWidth ?? 0;
+      if (w > 200) chartW = w;
+    };
+    syncWidth();
+    window.addEventListener('resize', syncWidth);
+    return () => window.removeEventListener('resize', syncWidth);
+  });
+
+  const crosshairX = new Spring(64, { stiffness: 0.25, damping: 0.78 });
 
   const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
   const safeNum = (v: number, fallback: number) => (Number.isFinite(v) ? v : fallback);
@@ -60,10 +74,9 @@
   };
 
   $effect(() => {
-    if (!seededFromSip && detectedMonthlySipPaise > 0) {
+    if (!userEditedSip && detectedMonthlySipPaise > 0) {
       monthlySipInr = Math.round(detectedMonthlySipPaise / 100);
-      seededFromSip = true;
-    } else if (!seededFromSip && monthlySipInr === 0) {
+    } else if (!userEditedSip && monthlySipInr === 0) {
       monthlySipInr = 25000;
     }
   });
@@ -148,34 +161,63 @@
     }, 60);
   });
 
-  const W = 680;
-  const H = 240;
-  const PAD_L = 56;
-  const PAD_R = 20;
-  const PAD_T = 18;
-  const PAD_B = 28;
+  const W = $derived(Math.max(520, chartW));
+  const H = 360;
+  const PAD_L = 68;
+  const PAD_R = 24;
+  const PAD_T = 22;
+  const PAD_B = 34;
+
+  function toggleScenario(id: string) {
+    if (hiddenScenarioIds.includes(id)) {
+      hiddenScenarioIds = hiddenScenarioIds.filter((x) => x !== id);
+    } else {
+      hiddenScenarioIds = [...hiddenScenarioIds, id];
+    }
+  }
+
+  function soloScenario(id: string) {
+    if (!result) return;
+    const allIds = result.scenarios.map((s) => s.id);
+    if (hiddenScenarioIds.length === allIds.length - 1 && !hiddenScenarioIds.includes(id)) {
+      hiddenScenarioIds = [];
+    } else {
+      hiddenScenarioIds = allIds.filter((x) => x !== id);
+    }
+  }
 
   const chart = $derived.by(() => {
     if (!result || result.scenarios.length === 0) return null;
+    const visible = result.scenarios.filter((s) => !hiddenScenarioIds.includes(s.id));
+    const pool = visible.length > 0 ? visible : result.scenarios;
     const maxY = Math.max(
       1,
-      ...result.scenarios.flatMap((s) => s.points.map((p) => valueOf(p)))
+      ...pool.flatMap((s) => s.points.map((p) => valueOf(p)))
     );
     const xScale = createLinearScale([0, Math.max(1, result.horizon_years)], [PAD_L, W - PAD_R]);
     const yScale = createLinearScale([0, maxY], [H - PAD_B, PAD_T]).nice(4);
 
-    const lines = result.scenarios.map((s, idx) => ({
-      id: s.id,
-      label: s.label,
-      color: COLORS[idx % COLORS.length],
-      d: monotoneLinePath(s.points.map((p) => ({ x: xScale(p.year), y: yScale(valueOf(p)) })))
-    }));
-    const yTicks = yScale.ticks(4).map((val) => ({ y: yScale(val), label: fmtCompact(val) }));
-    const xTicks = xScale.ticks(Math.min(6, result.horizon_years)).map((yr) => ({
+    const lines = result.scenarios.map((s, idx) => {
+      const d = monotoneLinePath(s.points.map((p) => ({ x: xScale(p.year), y: yScale(valueOf(p)) })));
+      const firstX = xScale(s.points[0]?.year ?? 0);
+      const lastX = xScale(s.points[s.points.length - 1]?.year ?? result!.horizon_years);
+      const baseY = H - PAD_B;
+      return {
+        id: s.id,
+        label: s.label,
+        color: COLORS[idx % COLORS.length],
+        hidden: hiddenScenarioIds.includes(s.id),
+        d,
+        areaD: `${d}L${lastX},${baseY}L${firstX},${baseY}Z`
+      };
+    });
+    const yTicks = yScale.ticks(5).map((val) => ({ y: yScale(val), label: fmtCompact(val) }));
+    const xTicks = xScale.ticks(Math.min(8, result.horizon_years)).map((yr) => ({
       x: xScale(yr),
-      label: `${Math.round(yr)}Y`
+      label: yr === 0 ? 'Now' : `${Math.round(yr)}Y`
     }));
-    return { lines, yTicks, xTicks, xScale, yScale };
+    const leadLine = [...lines].reverse().find((l) => !l.hidden) ?? lines[lines.length - 1];
+    return { lines, yTicks, xTicks, xScale, yScale, leadLine };
   });
 
   function handlePointerMove(e: PointerEvent) {
@@ -235,7 +277,17 @@
       </label>
       <label class="ctrl">
         <span>Current SIP (₹/mo)</span>
-        <input type="number" min="0" step="1000" data-sensitive="currency" bind:value={monthlySipInr} />
+        <input
+          type="number"
+          min="0"
+          step="1000"
+          data-sensitive="currency"
+          value={monthlySipInr}
+          oninput={(e) => {
+            userEditedSip = true;
+            monthlySipInr = Number((e.currentTarget as HTMLInputElement).value);
+          }}
+        />
       </label>
       <label class="ctrl">
         <span>Step-Up %/yr</span>
@@ -260,7 +312,7 @@
     {/if}
 
     {#if chart}
-      <div class="chart-box">
+      <div class="chart-box" bind:this={chartBoxEl}>
         <svg
           viewBox="0 0 {W} {H}"
           class="proj-svg"
@@ -269,30 +321,39 @@
           onpointermove={handlePointerMove}
           onpointerleave={() => (hoveredYear = null)}
         >
+          <defs>
+            <linearGradient id="proj-area-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color={chart.leadLine.color} stop-opacity="0.22" />
+              <stop offset="100%" stop-color={chart.leadLine.color} stop-opacity="0" />
+            </linearGradient>
+          </defs>
           {#each chart.yTicks as g (g.y)}
             <line x1={PAD_L} x2={W - PAD_R} y1={g.y} y2={g.y} class="grid-line" />
-            <text x={PAD_L - 8} y={g.y + 3} text-anchor="end" class="axis-label" data-sensitive="currency">
+            <text x={PAD_L - 10} y={g.y + 4} text-anchor="end" class="axis-label mono" data-sensitive="currency">
               {g.label}
             </text>
           {/each}
           {#each chart.xTicks as x (x.x)}
-            <text x={x.x} y={H - 8} text-anchor="middle" class="axis-label">{x.label}</text>
+            <text x={x.x} y={H - 10} text-anchor="middle" class="axis-label mono">{x.label}</text>
           {/each}
+          <path d={chart.leadLine.areaD} fill="url(#proj-area-grad)" />
           {#each chart.lines as line (line.id)}
-            <path d={line.d} fill="none" stroke={line.color} stroke-width="2.2" stroke-linecap="round" />
+            {#if !line.hidden}
+              <path d={line.d} fill="none" stroke={line.color} stroke-width="2.4" stroke-linecap="round" />
+            {/if}
           {/each}
           {#if hoveredYear !== null}
             <line x1={crosshairX.current} x2={crosshairX.current} y1={PAD_T} y2={H - PAD_B} class="crosshair" />
             {#each result?.scenarios ?? [] as s, idx (s.id)}
               {@const pt = s.points.find((p) => p.year === hoveredYear)}
-              {#if pt}
+              {#if pt && !hiddenScenarioIds.includes(s.id)}
                 <circle
                   cx={crosshairX.current}
                   cy={chart.yScale(valueOf(pt))}
-                  r="4"
+                  r="4.5"
                   fill={COLORS[idx % COLORS.length]}
                   stroke="var(--bg-canvas)"
-                  stroke-width="1.5"
+                  stroke-width="2"
                 />
               {/if}
             {/each}
@@ -304,21 +365,28 @@
             <strong>Year {hoveredYear}:</strong>
             {#each result.scenarios as s, idx (s.id)}
               {@const pt = s.points.find((p) => p.year === hoveredYear)}
-              {#if pt}
+              {#if pt && !hiddenScenarioIds.includes(s.id)}
                 <span class="hover-item">
                   <span class="swatch" style="background: {COLORS[idx % COLORS.length]}"></span>
-                  {s.label}: <strong data-sensitive="currency">{fmtMoney(valueOf(pt))}</strong>
+                  {s.label}: <strong class="mono" data-sensitive="currency">{fmtMoney(valueOf(pt))}</strong>
                 </span>
               {/if}
             {/each}
           </div>
         {:else}
-          <div class="legend">
+          <div class="legend" role="group" aria-label="Toggle or double-click to solo scenarios">
             {#each chart.lines as line (line.id)}
-              <span class="legend-item">
+              <button
+                type="button"
+                class="legend-item"
+                style="opacity: {line.hidden ? 0.4 : 1}; background: transparent; border: none; color: inherit; padding: 0.15rem 0.35rem; border-radius: var(--radius-xs);"
+                title="Click to toggle · Double-click to solo"
+                onclick={() => toggleScenario(line.id)}
+                ondblclick={() => soloScenario(line.id)}
+              >
                 <span class="swatch" style="background: {line.color}"></span>
                 {line.label}
-              </span>
+              </button>
             {/each}
           </div>
         {/if}

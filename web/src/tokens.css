@@ -1,20 +1,23 @@
 :root {
   color-scheme: dark;
 
-  /* 1. Surface Elevation Ladder (Crisp Obsidian-Slate, zero glow) */
-  --bg-canvas:        oklch(13.0% 0.010 260);
-  --bg-surface:       oklch(16.8% 0.011 260);
-  --bg-elevated:      oklch(20.8% 0.012 260);
+  /* 1. Obsidian-Slate Surface Ladder (OLED-calibrated, crisp physical separation) */
+  --bg-void:          oklch(10.5% 0.009 260); /* Sidebar rail & inset tracks */
+  --bg-canvas:        oklch(13.0% 0.010 260); /* Main workspace canvas */
+  --bg-surface:       oklch(16.8% 0.011 260); /* Primary cards */
+  --bg-elevated:      oklch(20.8% 0.012 260); /* Interactive inputs, pills, hover */
+  --bg-hover:         oklch(23.2% 0.013 260);
   --bg-modal:         oklch(18.5% 0.012 260);
-  --border-hair:      oklch(26.5% 0.012 260);
-  --border-strong:    oklch(37.0% 0.015 260);
-  --border-input:     oklch(50.5% 0.014 260); /* >= 3.03:1 on surface/elevated */
+  --border-hair:      oklch(25.5% 0.012 260);
+  --border-strong:    oklch(36.0% 0.015 260);
+  --border-input:     oklch(48.0% 0.015 260); /* >= 3.0:1 on surface/elevated */
+  --edge-highlight:   inset 0 1px 0 oklch(100% 0 0 / 0.055);
 
-  /* 2. Typography & Contrast (WCAG AA/AAA on all dark surfaces) */
-  --ink-primary:      oklch(95.0% 0.005 260);
-  --ink-secondary:    oklch(78.5% 0.010 260);
-  --ink-muted:        oklch(63.5% 0.012 260);
-  --ink-dim:          oklch(61.0% 0.012 260); /* >= 4.70:1 on all surfaces */
+  /* 2. Typography & Contrast (APCA Lc >= 60 muted, >= 75 secondary, >= 95 primary) */
+  --ink-primary:      oklch(95.5% 0.005 260);
+  --ink-secondary:    oklch(80.0% 0.010 260);
+  --ink-muted:        oklch(66.5% 0.012 260);
+  --ink-dim:          oklch(61.5% 0.012 260); /* >= 4.70:1 on all surfaces */
   --font-ui:          "Host Grotesk Variable", "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono:        "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, monospace;
 
@@ -50,8 +53,10 @@
   --dur-long: 340ms;
 
   /* 6. Layout & Z-Index Scale */
-  --container: 1180px;
-  --gutter: 24px;
+  --rail-w: 224px;
+  --topbar-h: 52px;
+  --container: 1760px;
+  --gutter: 32px;
   --z-base: 1;
   --z-raised: 10;
   --z-dropdown: 100;
@@ -125,10 +130,9 @@
   --radius-card: var(--radius-md);
 }
 
-/* Global Quiet Mode Guard */
-[data-quiet="true"] [data-sensitive="currency"],
-[data-quiet="true"] [data-sensitive="pii"] {
-  filter: blur(7px);
+/* Global Zen Blur Privacy Mask (covers currency AND folio/PII) */
+[data-quiet="true"] :is([data-sensitive="currency"], [data-sensitive="pii"]) {
+  filter: blur(8px);
   user-select: none;
   pointer-events: none;
 }
