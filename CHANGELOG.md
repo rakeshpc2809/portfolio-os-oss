@@ -3,6 +3,26 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2027-01-02
+
+### Added
+- **Full-bleed desktop cockpit shell:** Collapsible `224px` / `68px` `SidebarRail` (auto-collapses below `1120px`), sticky `52px` command bar, and fluid `max-width: 1760px` bento canvas.
+- **Command Palette & shortcuts:** Native `<dialog>` `⌘K` / `Ctrl+K` palette filtering views, actions, and live portfolio schemes/ISINs, plus `1`–`5` view switching, `Z` Zen Blur, and `[` sidebar toggle.
+- **Floating toasts with 1-click Undo:** `ToastViewport` + `toast.svelte.ts` queue surfacing immediate Undo actions after CSV/CAS commits.
+- **Overview Hero Bento & Playable Rebalance Sandbox:** Asymmetric net worth pulse (`clamp(2.1rem, 2.8vw, 2.75rem)`), interactive hover SVG donut, paired slider + exact `₹` input with safe-band corridor and `subgrid` alignment, and collapsible `<details>` explanation.
+- **Fund Performance & Tax Lot upgrades:** Tonal `oklch(from var(--bucket-color) ...)` intra-bucket shades, sort toggle (`Return %` / `Gain ₹` / `Value ₹`), missing-NAV footer, and `Xd → LTCG` cliff countdown pills in `TaxLotsTab.svelte`.
+- **Responsive Projections SVG:** Full-width `360px` curve chart with gradient area fill, legend toggle/solo, and `userEditedSip` preservation (using pure-TS `charts.ts` — zero `d3-*` dependencies).
+
+### Changed
+- **Immutable policy draft editor:** `BucketsTab.svelte` now edits a cloned local draft with an `Unsaved changes` pill and `Revert` button, saving only on explicit click.
+- **Self-contained Import tab:** `ImportTab.svelte` now owns its CSV/CAS/NAV form state (reduced from 23 props to 4) and uses a native `<dialog>` confirmation modal for clearing the ledger.
+- **Typography & color hygiene:** Bumped base font to `15.5px`, removed all legacy Tokyo Night hex codes and sub-12px micro-labels, and tightened Zen Blur masking (including `₹` values in the Overview verdict banner).
+- **Consolidated formatters:** Added `fmtUnits` and `fmtPct` to `web/src/lib/formatters.ts` and removed duplicate helpers from `portfolio-helpers.ts`.
+
+### Fixed
+- Eliminated `ResizeObserver loop` notifications in `ProjectionsTab.svelte` under WebKit2 4.1.
+- Updated `scripts/smoke_freeze_prototype.py` selectors for the new cockpit layout and verified zero errors under `freezePrototype: true`.
+
 ## [0.1.9] - 2027-01-01
 
 ### Fixed

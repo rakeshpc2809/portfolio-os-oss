@@ -8,7 +8,7 @@ description = "Optional localhost HTTP wrapper over portfolio-core for headless/
 [dependencies]
 axum = "0.8"
 getrandom = "0.4"
-portfolio-core = { version = "0.1.9", path = "../portfolio-core" }
+portfolio-core = { version = "0.2.0", path = "../portfolio-core" }
 serde = { version = "1", features = ["derive"] }
 subtle = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }

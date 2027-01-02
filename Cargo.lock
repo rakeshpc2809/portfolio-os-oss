@@ -2450,7 +2450,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio-core"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "lopdf",
  "rusqlite",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio-os-desktop"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "portfolio-core",
  "serde",
@@ -2474,7 +2474,7 @@ dependencies = [
 
 [[package]]
 name = "portfolio-server"
-version = "0.1.9"
+version = "0.2.0"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
