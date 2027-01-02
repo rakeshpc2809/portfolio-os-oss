@@ -3,6 +3,11 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2027-01-02
+
+### Added
+- **Fund-wise buy breakdown in Rebalance Waterfall:** Each bucket row with a suggested buy now expands inline sub-rows showing the exact `₹` allocation per fund (deficit-proportional when `weight_bps` are configured, equal split otherwise), before → after % share within the bucket, target weight, and % share of the bucket buy.
+
 ## [0.2.1] - 2027-01-02
 
 ### Added

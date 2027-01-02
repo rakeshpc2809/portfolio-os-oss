@@ -101,7 +101,7 @@ Verify downloads against the published `SHA256SUMS.txt` and GitHub build provena
 
 ```bash
 sha256sum -c SHA256SUMS.txt --ignore-missing
-gh attestation verify Portfolio.OS_0.2.1_amd64.deb -R rakeshpc2809/portfolio-os-oss
+gh attestation verify Portfolio.OS_0.2.2_amd64.deb -R rakeshpc2809/portfolio-os-oss
 ```
 
 ---

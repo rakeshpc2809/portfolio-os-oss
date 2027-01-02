@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  allocateBucketBuyToFunds,
   computeRealValuations,
   detectRecurringSip,
   groupTaxLots,
@@ -126,5 +127,40 @@ describe('portfolio-helpers', () => {
     expect(mergedBA.transactions).toHaveLength(2);
     expect(mergedAB.schemes).toHaveLength(1);
     expect(mergedAB.warnings).toEqual(['w1', 'w2']);
+  });
+
+  it('allocates bucket buys fund-wise using deficits and conserves total paise', () => {
+    const bucket = {
+      id: 'core',
+      name: 'Equity Core',
+      color: '#7DCFFF',
+      role: 'ACTIVE' as const,
+      target_bps: 6000,
+      band_lower_bps: 500,
+      band_upper_bps: 500,
+      is_liquid_sink: false,
+      schemes: [
+        { isin: 'INF1', name: 'Fund A', weight_bps: 6000, band_lower_bps: 500, band_upper_bps: 500, tax_category: 'EQUITY_DOMESTIC', exit_load_days: 0 },
+        { isin: 'INF2', name: 'Fund B', weight_bps: 4000, band_lower_bps: 500, band_upper_bps: 500, tax_category: 'EQUITY_DOMESTIC', exit_load_days: 365 }
+      ]
+    };
+    // Fund A already 70k (overweight vs 60%), Fund B 30k (underweight vs 40%).
+    // Fresh 10k buy should go entirely into Fund B!
+    const vals = new Map([['INF1', 7_000_000], ['INF2', 3_000_000]]);
+    const plan = allocateBucketBuyToFunds(bucket, 1_000_000, vals);
+    expect(plan).toHaveLength(2);
+    expect(plan[0].buyPaise).toBe(0);
+    expect(plan[1].buyPaise).toBe(1_000_000);
+    expect(plan.reduce((s, x) => s + x.buyPaise, 0)).toBe(1_000_000);
+    expect(plan[0].usesEqualFallback).toBe(false);
+
+    // Equal split fallback when weights are all 0 (handles odd paise remainder cleanly)
+    const noWt = {
+      ...bucket,
+      schemes: bucket.schemes.map((s) => ({ ...s, weight_bps: 0 }))
+    };
+    const eq = allocateBucketBuyToFunds(noWt, 101, new Map());
+    expect(eq[0].usesEqualFallback).toBe(true);
+    expect(eq.reduce((s, x) => s + x.buyPaise, 0)).toBe(101);
   });
 });

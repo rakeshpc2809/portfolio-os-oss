@@ -4,6 +4,7 @@
  */
 
 import type {
+  BucketConfig,
   BucketValuation,
   OpenTaxLot,
   ParsedCasText,
@@ -245,4 +246,102 @@ export function mergeParsedCasResults(parsedList: ParsedCasText[]): ParsedCasTex
     transactions: mergedTx,
     warnings
   };
+}
+
+export interface FundBuyAllocation {
+  isin: string;
+  name: string;
+  buyPaise: number;
+  currentValuePaise: number;
+  currentShareBps: number;
+  targetWeightBps: number;
+  afterShareBps: number;
+  bandLowerBps: number;
+  bandUpperBps: number;
+  usesEqualFallback: boolean;
+}
+
+/**
+ * Splits a bucket's suggested buy amount across its configured funds using exact integer paise math.
+ * - If fund weights (`weight_bps`) are configured, routes buys to the most underweight funds first
+ *   (deficit-proportional) so allocations move back inside each fund's tolerance band.
+ * - If no weights are configured (`sum == 0`), splits equally across funds in the bucket.
+ * - Guarantees `sum(buyPaise) === bucketBuyPaise` whenever at least one fund exists in the bucket.
+ */
+export function allocateBucketBuyToFunds(
+  bucket: BucketConfig | undefined,
+  bucketBuyPaise: number,
+  valueByIsin: Map<string, number>
+): FundBuyAllocation[] {
+  const buy = Math.round(bucketBuyPaise);
+  if (!bucket || buy <= 0 || bucket.schemes.length === 0) return [];
+
+  const schemes = bucket.schemes;
+  const currentVals = schemes.map((s) => Math.max(0, Math.round(valueByIsin.get(s.isin) ?? 0)));
+  const currentTotal = currentVals.reduce((sum, v) => sum + v, 0);
+  const postTotal = currentTotal + buy;
+
+  const rawWeights = schemes.map((s) => Math.max(0, Math.round(s.weight_bps || 0)));
+  const totalWeight = rawWeights.reduce((sum, w) => sum + w, 0);
+  const usesEqualFallback = totalWeight === 0;
+  const effWeights = usesEqualFallback ? schemes.map(() => 1) : rawWeights;
+  const effTotal = effWeights.reduce((sum, w) => sum + w, 0);
+
+  const allocs = new Array<number>(schemes.length).fill(0);
+  if (schemes.length === 1) {
+    allocs[0] = buy;
+  } else if (usesEqualFallback) {
+    const base = Math.floor(buy / schemes.length);
+    let rem = buy - base * schemes.length;
+    for (let i = 0; i < schemes.length; i += 1) {
+      allocs[i] = base + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem -= 1;
+    }
+  } else {
+    const deficits = schemes.map((_, i) => {
+      const targetVal = Math.round((postTotal * effWeights[i]) / effTotal);
+      return Math.max(0, targetVal - currentVals[i]);
+    });
+    const totalDeficit = deficits.reduce((sum, d) => sum + d, 0);
+    const basis = totalDeficit > 0 ? deficits : effWeights;
+    const basisSum = basis.reduce((sum, v) => sum + v, 0);
+
+    let allocated = 0;
+    for (let i = 0; i < schemes.length; i += 1) {
+      if (basis[i] === 0) continue;
+      const share = Math.floor((buy * basis[i]) / basisSum);
+      allocs[i] = share;
+      allocated += share;
+    }
+    let rem = buy - allocated;
+    if (rem > 0) {
+      // Assign integer paise remainder to the largest-deficit (or largest-weight) fund.
+      let bestIdx = 0;
+      for (let i = 1; i < basis.length; i += 1) {
+        if (basis[i] > basis[bestIdx]) bestIdx = i;
+      }
+      allocs[bestIdx] += rem;
+    }
+  }
+
+  return schemes.map((s, i) => {
+    const curVal = currentVals[i];
+    const currentShareBps = currentTotal > 0 ? Math.round((curVal * 10000) / currentTotal) : 0;
+    const afterShareBps = postTotal > 0 ? Math.round(((curVal + allocs[i]) * 10000) / postTotal) : 0;
+    const targetWeightBps = usesEqualFallback
+      ? Math.round(10000 / schemes.length)
+      : Math.round((effWeights[i] * 10000) / effTotal);
+    return {
+      isin: s.isin,
+      name: s.name || s.isin,
+      buyPaise: allocs[i],
+      currentValuePaise: curVal,
+      currentShareBps,
+      targetWeightBps,
+      afterShareBps,
+      bandLowerBps: s.band_lower_bps ?? 0,
+      bandUpperBps: s.band_upper_bps ?? 0,
+      usesEqualFallback
+    };
+  });
 }
