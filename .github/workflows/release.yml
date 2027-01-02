@@ -119,7 +119,7 @@ jobs:
         with:
           projectPath: .
           tauriScript: node web/node_modules/@tauri-apps/cli/tauri.js
-          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.2.1-dev' }}
+          tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.2.2-dev' }}
           releaseName: "Portfolio OS ${{ github.ref_type == 'tag' && github.ref_name || 'Dev Build' }}"
           releaseBody: ${{ needs.extract-notes.outputs.body }}
           releaseDraft: true

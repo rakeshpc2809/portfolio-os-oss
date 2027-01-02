@@ -219,6 +219,7 @@
     <RebalanceWaterfall
       rows={plan.rows}
       buckets={policy?.buckets ?? []}
+      openLots={hasRealHoldings ? (fifoSummary?.open_lots ?? []) : []}
       inflowPaise={plan.inflow_paise}
       unallocatedCashPaise={plan.unallocated_cash_paise}
       {currency}

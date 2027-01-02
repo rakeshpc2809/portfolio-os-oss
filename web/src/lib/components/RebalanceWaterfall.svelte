@@ -1,10 +1,12 @@
 <script lang="ts">
-  import type { BucketConfig, BucketPlanRow } from '../desktop-api';
+  import type { BucketConfig, BucketPlanRow, OpenTaxLot } from '../desktop-api';
   import { fmtMoney as formatCachedMoney, fmtPct } from '../formatters';
+  import { allocateBucketBuyToFunds } from '../state/portfolio-helpers';
 
   interface Props {
     rows: BucketPlanRow[];
     buckets?: BucketConfig[];
+    openLots?: OpenTaxLot[];
     inflowPaise: number;
     unallocatedCashPaise?: number;
     currency?: string;
@@ -14,6 +16,7 @@
   let {
     rows = [],
     buckets = [],
+    openLots = [],
     inflowPaise = 0,
     unallocatedCashPaise = 0,
     currency = 'INR',
@@ -21,6 +24,14 @@
   }: Props = $props();
 
   const totalBuyPaise = $derived(rows.reduce((sum, r) => sum + r.suggested_buy_paise, 0));
+  const valueByIsin = $derived.by(() => {
+    const map = new Map<string, number>();
+    for (const lot of openLots) {
+      const val = lot.current_value_paise ?? lot.cost_basis_paise;
+      map.set(lot.isin, (map.get(lot.isin) ?? 0) + val);
+    }
+    return map;
+  });
   const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
 
   function statusLabel(status: BucketPlanRow['status']): string {
@@ -59,6 +70,7 @@
       {@const lowPct = Math.max(0, (row.target_bps - (cfg?.band_lower_bps ?? 0)) / 100)}
       {@const highPct = Math.min(100, (row.target_bps + (cfg?.band_upper_bps ?? 0)) / 100)}
       {@const bandWidth = Math.max(0, highPct - lowPct)}
+      {@const fundBuys = row.suggested_buy_paise > 0 ? allocateBucketBuyToFunds(cfg, row.suggested_buy_paise, valueByIsin) : []}
       <div class="wf-row">
         <div class="wf-name">
           <span class="dot dot-{row.status.toLowerCase()}"></span>
@@ -98,6 +110,36 @@
           {deltaBps > 0 ? '+' : ''}{(deltaBps / 100).toFixed(1)}%
         </div>
       </div>
+
+      {#if fundBuys.length > 0}
+        <div class="wf-fund-list" aria-label={`Fund-wise buy breakdown for ${row.name}`}>
+          {#each fundBuys as fb (fb.isin)}
+            <div class="wf-fund-row">
+              <div class="wf-fund-name">
+                <span class="wf-fund-branch" aria-hidden="true">└</span>
+                <span class="wf-fund-title">{fb.name}</span>
+                <span class="wf-fund-isin mono">{fb.isin}</span>
+              </div>
+              <div class="wf-fund-share tnum">
+                {fmtPct(fb.currentShareBps)} → <strong>{fmtPct(fb.afterShareBps)}</strong>
+                <span class="wf-target-label">
+                  (target {fmtPct(fb.targetWeightBps)}{fb.usesEqualFallback ? ' · equal' : ''})
+                </span>
+              </div>
+              <div class="wf-action">
+                {#if fb.buyPaise > 0}
+                  <span class="pill pill-fund-buy mono" data-sensitive="currency">+{fmtMoney(fb.buyPaise)}</span>
+                {:else}
+                  <span class="pill pill-hold">Skip</span>
+                {/if}
+              </div>
+              <div class="wf-delta mono wf-fund-delta">
+                {fb.buyPaise > 0 ? `${Math.round((fb.buyPaise * 100) / row.suggested_buy_paise)}%` : '0%'}
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
     {/each}
   </div>
 </div>
@@ -308,15 +350,82 @@
     color: var(--state-warn);
   }
 
+  .wf-fund-list {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.28rem;
+    margin: -0.22rem 0 0.25rem 0.6rem;
+  }
+
+  .wf-fund-row {
+    display: grid;
+    grid-template-columns: minmax(140px, 1.2fr) minmax(220px, 2.2fr) minmax(110px, 0.9fr) minmax(72px, 0.55fr);
+    gap: 0.5rem 0.85rem;
+    align-items: center;
+    padding: 0.36rem 0.75rem;
+    border-radius: var(--radius-xs);
+    background: color-mix(in oklch, var(--bg-elevated) 55%, transparent);
+    border: 1px dashed var(--border-hair);
+    font-size: 0.8rem;
+  }
+
+  .wf-fund-name {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+
+  .wf-fund-branch {
+    color: var(--ink-dim);
+    font-family: var(--font-mono);
+    flex-shrink: 0;
+  }
+
+  .wf-fund-title {
+    color: var(--ink-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .wf-fund-isin {
+    font-size: 0.72rem;
+    color: var(--ink-dim);
+    flex-shrink: 0;
+  }
+
+  .wf-fund-share {
+    font-size: 0.76rem;
+    color: var(--ink-secondary);
+  }
+
+  .pill-fund-buy {
+    background: color-mix(in oklch, var(--state-ok-soft) 80%, transparent);
+    color: var(--state-ok);
+    font-size: 0.74rem;
+    padding: 0.14rem 0.48rem;
+  }
+
+  .wf-fund-delta {
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+  }
+
   @container (max-width: 600px) {
     .wf-grid {
       grid-template-columns: 1fr 1fr;
     }
-    .wf-row {
+    .wf-row,
+    .wf-fund-row {
       grid-template-columns: 1fr 1fr;
       gap: 0.5rem;
     }
     .wf-head {
+      display: none;
+    }
+    .wf-fund-isin {
       display: none;
     }
   }
