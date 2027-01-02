@@ -3,6 +3,22 @@
 All notable changes to **Portfolio OS** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2027-01-02
+
+### Added
+- **In-app SQLite backup & restore:** Export an atomic `VACUUM INTO` ledger snapshot or restore a validated `.db` backup (magic header, `PRAGMA integrity_check`, schema version, and required tables) from **Import → Backup & Restore Ledger** in both Tauri desktop and local HTTP modes.
+- **Intra-bucket fund allocations & drift bands:** Optional per-scheme `band_lower_bps` / `band_upper_bps` and validation in `portfolio-core` (`<= 10,000` bps sum per bucket), plus editable **Weight %**, **Band ±%**, **Split equally**, weight sum indicator, and live drift pills/bullet bars in `BucketsTab.svelte`.
+- **Light & dark mode:** Complete OKLCH `:root[data-theme="light"]` token theme, CSP-safe initialization (`web/src/lib/state/theme.ts`), topbar Sun/Moon toggle, and Command Palette action.
+- **Third-party notices & enriched SBOM:** `scripts/generate_notices.mjs` generates `THIRD_PARTY_NOTICES.txt` (452 Rust crates, 106 npm packages, plus OFL-1.1 font notices) bundled in `.deb`/installers alongside `LICENSE`, and enriches SPDX SBOM license metadata during release.
+- **Security & quality workflows:** Reused `ci.yml` via `workflow_call` in `release.yml` (enforcing `cargo-deny`, `npm audit`, and `webkit-smoke` under `xvfb`), extracted `CHANGELOG.md` release notes automatically, and added `codeql.yml`, `scorecard.yml`, and `cargo-llvm-cov` coverage.
+- **Expanded tax & rebalancer tests:** Added 13 new unit tests covering FY boundaries, leap-year/category holding periods, Section 70 matrices, multi-lot partial FIFO consumption, pre-FY25 exemption limits, XIRR accuracy, Finance Act 2024 tax drag, drift modes, dampening, and reconciliation-error guards (68 Rust tests total).
+
+### Fixed
+- **Backup script safety:** `scripts/backup_ledger.sh` now accepts `--db <path>` / `LEDGER_DB_PATH`, auto-detects the Tauri app database (`org.portfolioos.desktop/tax_ledger.db`), and exits `1` when the database is missing.
+- **Pre-`2024-07-23` legacy debt holding period:** Fixed `is_long_term` in `fifo.rs` so pre-`2023-04-01` `Debt50Aa` lots sold before `2024-07-23` require `> 36` calendar months (and `> 24` months on/after `2024-07-23`).
+- **Waterfall deferral reasons:** `build_trim_waterfall_for_buckets` now reports `₹0 tax budget` before exit-load checks when `allow_taxable = false`, and only flags `dampening` when a taxable lot is actually dampened or suppressed below `min_trade_paise`.
+- **Stale docs & CI parity:** Updated `SECURITY.md` (`0.2.x`), `README.md` (`0.2.1` attestation example, 5 tabs, platform architectures, tag signing note), `docs/ARCHITECTURE.md` (5 tabs, light/dark mode), and `CONTRIBUTING.md` (`just check`), and extended `scripts/check_versions.sh` to enforce doc version parity.
+
 ## [0.2.0] - 2027-01-02
 
 ### Added

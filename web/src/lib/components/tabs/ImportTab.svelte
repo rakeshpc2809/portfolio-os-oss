@@ -3,10 +3,12 @@
     clearAllTransactions,
     commitCsvImport,
     commitParsedTransactions,
+    exportLedgerBackup,
     ingestAmfiNavTxt,
     isDesktopApp,
     parseCasPdf,
     previewCsvImport,
+    restoreLedgerBackup,
     undoImportBatch,
     type CsvImportPreview,
     type NavCacheStatus,
@@ -34,7 +36,51 @@
   let casResult = $state<ParsedCasText | null>(null);
   let manualNavText = $state('');
   let importingNav = $state(false);
+  let exportingBackup = $state(false);
+  let restoringBackup = $state(false);
   let clearDialogEl = $state<HTMLDialogElement | null>(null);
+
+  async function handleExportBackup() {
+    exportingBackup = true;
+    try {
+      const bytes = await exportLedgerBackup();
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      const blob = new Blob([copy], { type: 'application/vnd.sqlite3' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      a.href = url;
+      a.download = `tax_ledger_backup_${stamp}.db`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toasts.push('SQLite ledger backup downloaded.', 'ok');
+    } catch (err) {
+      onError(err);
+    } finally {
+      exportingBackup = false;
+    }
+  }
+
+  async function handleRestoreBackup(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    restoringBackup = true;
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const count = await restoreLedgerBackup(bytes);
+      toasts.push(`Restored backup (${count} transactions).`, 'ok');
+      await onLedgerChanged(`Restored SQLite backup (${count} transactions loaded).`);
+    } catch (err) {
+      onError(err);
+    } finally {
+      restoringBackup = false;
+      input.value = '';
+    }
+  }
 
   async function handleParseCasPdf() {
     if (casFiles.length === 0) {
@@ -310,6 +356,37 @@
     <button type="button" class="btn-danger" onclick={() => clearDialogEl?.showModal()}>
       Clear Transactions
     </button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head-row">
+    <div>
+      <h3>Backup &amp; Restore Ledger</h3>
+      <p class="subtitle">
+        Export an atomic SQLite snapshot of your policy, transactions, and NAV cache, or restore from a previous <code>.db</code> backup.
+      </p>
+    </div>
+    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+      <button
+        type="button"
+        class="btn-secondary"
+        disabled={exportingBackup}
+        onclick={() => void handleExportBackup()}
+      >
+        {exportingBackup ? 'Backing up…' : 'Export Backup (.db)'}
+      </button>
+      <label class="btn-secondary" style="cursor:pointer; display:inline-flex; align-items:center;">
+        {restoringBackup ? 'Restoring…' : 'Restore Backup (.db)'}
+        <input
+          type="file"
+          accept=".db,.sqlite,.sqlite3"
+          hidden
+          disabled={restoringBackup}
+          onchange={(e) => void handleRestoreBackup(e)}
+        />
+      </label>
+    </div>
   </div>
 </div>
 

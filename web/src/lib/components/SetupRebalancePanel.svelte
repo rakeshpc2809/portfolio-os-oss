@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Search, RefreshCw, Eye, EyeOff, KeyRound } from '@lucide/svelte';
+  import { Search, RefreshCw, Eye, EyeOff, KeyRound, Sun, Moon } from '@lucide/svelte';
   import OverviewTab from './tabs/OverviewTab.svelte';
   import BucketsTab from './tabs/BucketsTab.svelte';
   import ImportTab from './tabs/ImportTab.svelte';
@@ -9,6 +9,7 @@
   import SidebarRail, { type WorkspaceTab } from './shell/SidebarRail.svelte';
   import CommandPalette from './shell/CommandPalette.svelte';
   import { toasts } from '../state/toast.svelte';
+  import { applyTheme, getInitialTheme, type ThemeMode } from '../state/theme';
   import {
     computeRealValuations,
     detectRecurringSip,
@@ -52,9 +53,15 @@
   }: Props = $props();
 
   let activeTab = $state<WorkspaceTab>('overview');
+  let theme = $state<ThemeMode>(getInitialTheme());
   let manualCollapsed = $state(
     typeof window !== 'undefined' ? window.localStorage.getItem('pos_rail_collapsed') === '1' : false
   );
+
+  function toggleTheme() {
+    theme = theme === 'dark' ? 'light' : 'dark';
+    applyTheme(theme);
+  }
   let viewportWidth = $state(typeof window !== 'undefined' ? window.innerWidth : 1280);
   const railCollapsed = $derived(manualCollapsed || (viewportWidth >= 760 && viewportWidth < 1120));
   let paletteOpen = $state(false);
@@ -369,6 +376,21 @@
         <button
           type="button"
           class="bar-btn"
+          aria-pressed={theme === 'light'}
+          title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          onclick={toggleTheme}
+        >
+          {#if theme === 'dark'}
+            <Sun size={14} strokeWidth={2} aria-hidden="true" />
+          {:else}
+            <Moon size={14} strokeWidth={2} aria-hidden="true" />
+          {/if}
+          <span class="bar-btn-label">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+        </button>
+
+        <button
+          type="button"
+          class="bar-btn"
           class:zen-active={zenMode}
           aria-pressed={zenMode}
           title="Toggle Zen Blur (Z)"
@@ -417,6 +439,7 @@
             {#if policy}
               <BucketsTab
                 {policy}
+                openLots={fifoSummary?.open_lots ?? []}
                 {discoveredUnmappedIsins}
                 onSavePolicy={handleSavePolicy}
                 onValidationError={(msg) => (errorMessage = msg)}
@@ -462,10 +485,12 @@
   open={paletteOpen}
   schemes={paletteSchemes}
   {zenMode}
+  {theme}
   onClose={() => (paletteOpen = false)}
   onNavigate={(tab) => switchTab(tab)}
   onSyncNavs={() => void handleSyncNavs()}
   onToggleZen={() => (zenMode = !zenMode)}
+  onToggleTheme={toggleTheme}
   onToggleSidebar={toggleSidebar}
 />
 

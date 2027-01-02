@@ -7,8 +7,20 @@ set dotenv-load := true
 default:
     @just --list
 
-# Run all checks (version parity, Rust core, Tauri shell, web UI + tests)
-check: check-versions test-core check-tauri check-web test-web
+# Run all checks (repo guard, version parity, Rust core + clippy, Tauri shell, web UI + tests + build)
+check: repo-guard check-versions test-core clippy-core check-tauri check-web test-web build-web
+
+# Run repository security & hygiene guards
+repo-guard:
+    ./scripts/repo_guard.sh
+
+# Regenerate THIRD_PARTY_NOTICES.txt from Cargo metadata and npm lockfile
+notices:
+    node scripts/generate_notices.mjs
+
+# Run clippy across Rust core crates with warnings denied
+clippy-core:
+    cargo clippy --all-targets --locked -- -D warnings
 
 # Verify all package manifests and Cargo.lock share the same version
 check-versions:

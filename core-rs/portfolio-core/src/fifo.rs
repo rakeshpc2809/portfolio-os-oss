@@ -106,7 +106,9 @@ pub fn today_ist_iso() -> String {
 /// Long-term holding-period rule by asset tax category (integer `YYYYMMDD`, zero alloc, leap-safe).
 /// - `EquityDomestic`: held MORE than 12 calendar months (Section 112A).
 /// - `Debt50Aa` bought from `2023-04-01`: never long-term (taxed at slab rate).
-/// - `GoldSilverFof`, `OverseasFof`, `HybridMid`, `Custom`, `Unmapped`, pre-50AA debt:
+/// - `Debt50Aa` bought before `2023-04-01`: MORE than 36 calendar months if sold before
+///   `2024-07-23` (Finance Act (No. 2) 2024), else MORE than 24 calendar months.
+/// - `GoldSilverFof`, `OverseasFof`, `HybridMid`, `Custom`, `Unmapped`:
 ///   conservatively require MORE than 24 calendar months (never silently grant 12m equity LTCG).
 fn is_long_term(acquired: &str, sold: &str, category: TaxCategory) -> bool {
     if category == TaxCategory::Debt50Aa && acquired >= "2023-04-01" {
@@ -114,6 +116,7 @@ fn is_long_term(acquired: &str, sold: &str, category: TaxCategory) -> bool {
     }
     let add_years: i32 = match category {
         TaxCategory::EquityDomestic => 10_000,
+        TaxCategory::Debt50Aa if sold < FINANCE_ACT_2024_CUTOFF_DATE => 30_000,
         TaxCategory::Debt50Aa
         | TaxCategory::GoldSilverFof
         | TaxCategory::OverseasFof
@@ -661,5 +664,305 @@ mod tests {
         assert_eq!(summary.realized_non_112a_ltcg_paise, 50_000);
         assert_eq!(summary.open_lots.len(), 1);
         assert!(summary.open_lots[0].harvest_eligible);
+    }
+
+    fn mk_tx(folio: &str, isin: &str, date: &str, ty: &str, units: i64, amt: i64) -> ParsedTx {
+        ParsedTx {
+            folio_no: folio.to_string(),
+            isin: isin.to_string(),
+            tx_date: date.to_string(),
+            tx_type: ty.to_string(),
+            units_micros: units,
+            amount_paise: amt,
+        }
+    }
+
+    #[test]
+    fn active_indian_fy_bounds_boundaries_and_invalid_formats() {
+        assert_eq!(
+            active_indian_fy_bounds("2026-03-31").unwrap(),
+            ("2025-04-01".to_string(), "2026-03-31".to_string())
+        );
+        assert_eq!(
+            active_indian_fy_bounds("2026-04-01").unwrap(),
+            ("2026-04-01".to_string(), "2027-03-31".to_string())
+        );
+        assert_eq!(
+            active_indian_fy_bounds("2024-02-29").unwrap(),
+            ("2023-04-01".to_string(), "2024-03-31".to_string())
+        );
+        assert!(active_indian_fy_bounds("2026-4-1").is_err());
+        assert!(active_indian_fy_bounds("not-a-date").is_err());
+        assert!(active_indian_fy_bounds("2026-13-01").is_err());
+        assert!(active_indian_fy_bounds("2026-00-10").is_err());
+    }
+
+    #[test]
+    fn holding_period_category_and_leap_year_rules() {
+        // Equity: strictly > 12 calendar months
+        assert!(!is_long_term(
+            "2025-01-15",
+            "2026-01-15",
+            TaxCategory::EquityDomestic
+        ));
+        assert!(is_long_term(
+            "2025-01-15",
+            "2026-01-16",
+            TaxCategory::EquityDomestic
+        ));
+        // Equity leap-day acquisition: 2024-02-29 + 1y = 2025-02-29 (YYYYMMDD comparison)
+        assert!(!is_long_term(
+            "2024-02-29",
+            "2025-02-28",
+            TaxCategory::EquityDomestic
+        ));
+        assert!(is_long_term(
+            "2024-02-29",
+            "2025-03-01",
+            TaxCategory::EquityDomestic
+        ));
+        // Debt Sec 50AA cutoff: 2023-04-01+ is never LTCG.
+        // Pre-2023-04-01 debt requires >36m when sold before 2024-07-23, and >24m on/after 2024-07-23.
+        assert!(!is_long_term(
+            "2021-01-01",
+            "2024-01-01",
+            TaxCategory::Debt50Aa
+        ));
+        assert!(is_long_term(
+            "2021-01-01",
+            "2024-01-02",
+            TaxCategory::Debt50Aa
+        ));
+        assert!(!is_long_term(
+            "2022-01-01",
+            "2024-07-22",
+            TaxCategory::Debt50Aa
+        ));
+        assert!(is_long_term(
+            "2022-01-01",
+            "2024-07-23",
+            TaxCategory::Debt50Aa
+        ));
+        assert!(!is_long_term(
+            "2023-03-31",
+            "2025-03-31",
+            TaxCategory::Debt50Aa
+        ));
+        assert!(is_long_term(
+            "2023-03-31",
+            "2025-04-01",
+            TaxCategory::Debt50Aa
+        ));
+        assert!(!is_long_term(
+            "2023-04-01",
+            "2027-04-01",
+            TaxCategory::Debt50Aa
+        ));
+        // Non-equity / unmapped conservatively require > 24 calendar months
+        for cat in [
+            TaxCategory::GoldSilverFof,
+            TaxCategory::OverseasFof,
+            TaxCategory::HybridMid,
+            TaxCategory::Custom,
+            TaxCategory::Unmapped,
+        ] {
+            assert!(!is_long_term("2024-06-10", "2026-06-10", cat));
+            assert!(is_long_term("2024-06-10", "2026-06-11", cat));
+        }
+        // Malformed dates never classify as LTCG
+        assert!(!is_long_term(
+            "bad",
+            "2026-06-11",
+            TaxCategory::EquityDomestic
+        ));
+    }
+
+    #[test]
+    fn section_70_comprehensive_matrix() {
+        // Pure STCL
+        let r = apply_section_70_set_off(-50_000, 0, 0);
+        assert_eq!(r.unabsorbed_stcl_paise, 50_000);
+        assert_eq!(r.net_stcg_paise, 0);
+        assert_eq!(r.net_112a_ltcg_paise, 0);
+        assert_eq!(r.net_non_112a_ltcg_paise, 0);
+
+        // Pure LTCL
+        let r = apply_section_70_set_off(0, -40_000, -10_000);
+        assert_eq!(r.unabsorbed_ltcl_paise, 50_000);
+        assert_eq!(r.unabsorbed_stcl_paise, 0);
+
+        // STCL exceeds both non-112A and 112A -> remainder carries forward
+        let r = apply_section_70_set_off(-500_000, 200_000, 100_000);
+        assert_eq!(r.net_non_112a_ltcg_paise, 0);
+        assert_eq!(r.net_112a_ltcg_paise, 0);
+        assert_eq!(r.unabsorbed_stcl_paise, 200_000);
+
+        // Combined LTCL and STCL: LTCL offsets non-112A first, then 112A; never STCG
+        let r = apply_section_70_set_off(300_000, 150_000, -100_000);
+        assert_eq!(r.net_stcg_paise, 300_000);
+        assert_eq!(r.net_non_112a_ltcg_paise, 0);
+        assert_eq!(r.net_112a_ltcg_paise, 50_000);
+        assert_eq!(r.unabsorbed_ltcl_paise, 0);
+
+        // Negative across all three heads
+        let r = apply_section_70_set_off(-20_000, -30_000, -40_000);
+        assert_eq!(r.unabsorbed_stcl_paise, 20_000);
+        assert_eq!(r.unabsorbed_ltcl_paise, 70_000);
+    }
+
+    #[test]
+    fn fifo_multi_lot_partial_same_day_future_and_prior_fy_scoping() {
+        let mut categories = HashMap::new();
+        categories.insert("INFEQ1".to_string(), TaxCategory::EquityDomestic);
+        let txs = vec![
+            // Prior FY sell (should drain lot 1 without polluting FY26-27 realized gains)
+            mk_tx("F1", "INFEQ1", "2023-01-01", "BUY", 10_000_000, 100_000),
+            mk_tx("F1", "INFEQ1", "2024-05-01", "BUY", 10_000_000, 200_000),
+            mk_tx("F1", "INFEQ1", "2025-06-01", "SELL", 5_000_000, 150_000),
+            // Prior FY dividend ignored in FY26-27
+            mk_tx("F1", "INFEQ1", "2025-07-01", "DIVIDEND", 0, 99_999),
+            // Active FY26-27 dividend counted
+            mk_tx("F1", "INFEQ1", "2026-08-01", "DIVIDEND", 0, 12_500),
+            // Active FY26-27 sell spans remaining 5 units of lot 1 (cost 50k) + 5 units of lot 2 (cost 100k)
+            mk_tx("F1", "INFEQ1", "2026-09-01", "SELL", 10_000_000, 300_000),
+            // Same-day BUY listed after SELL in input must still sort BUY before SELL
+            mk_tx("F2", "INFEQ1", "2026-10-01", "SELL", 1_000_000, 30_000),
+            mk_tx("F2", "INFEQ1", "2026-10-01", "BUY", 1_000_000, 25_000),
+            // Future tx beyond as_of_date must be completely ignored
+            mk_tx("F1", "INFEQ1", "2027-02-01", "BUY", 50_000_000, 900_000),
+            // Zero-unit BUY / SELL must be ignored safely
+            mk_tx("F1", "INFEQ1", "2026-11-01", "BUY", 0, 10_000),
+            mk_tx("F1", "INFEQ1", "2026-11-02", "SELL", 0, 10_000),
+        ];
+
+        let summary = compute_fifo_summary(
+            &txs,
+            &HashMap::new(),
+            TaxJurisdiction::In,
+            "2026-12-27",
+            true,
+            &categories,
+        )
+        .unwrap();
+
+        assert!(summary.reconciliation_errors.is_empty());
+        assert_eq!(summary.realized_dividend_paise, 12_500);
+        // Active FY sell proceeds 300k split evenly: 150k - 50k = 100k (lot 1 LTCG), 150k - 100k = 50k (lot 2 LTCG)
+        assert_eq!(summary.realized_ltcg_paise, 150_000);
+        // Same-day F2 sell: 30k - 25k = 5k STCG
+        assert_eq!(summary.realized_stcg_paise, 5_000);
+        // Only remaining 5 units of F1 lot 2 stay open (cost basis 100k)
+        assert_eq!(summary.open_lots.len(), 1);
+        assert_eq!(summary.open_lots[0].folio_no, "F1");
+        assert_eq!(summary.open_lots[0].acquired_date, "2024-05-01");
+        assert_eq!(summary.open_lots[0].units_micros, 5_000_000);
+        assert_eq!(summary.open_lots[0].cost_basis_paise, 100_000);
+        assert_eq!(summary.open_lots[0].current_value_paise, None);
+        assert_eq!(summary.missing_nav_isins, vec!["INFEQ1".to_string()]);
+        assert_eq!(summary.total_current_value_paise, 100_000);
+    }
+
+    #[test]
+    fn fifo_pre_fy25_exemption_limit_and_jurisdiction_none() {
+        let mut categories = HashMap::new();
+        categories.insert("INFEQ1".to_string(), TaxCategory::EquityDomestic);
+        let txs = vec![
+            mk_tx("F1", "INFEQ1", "2022-01-01", "BUY", 10_000_000, 10_000_000),
+            mk_tx("F1", "INFEQ1", "2024-03-01", "SELL", 5_000_000, 16_000_000), // 11L gain in FY23-24
+        ];
+
+        let pre = compute_fifo_summary(
+            &txs,
+            &HashMap::new(),
+            TaxJurisdiction::In,
+            "2024-03-31",
+            true,
+            &categories,
+        )
+        .unwrap();
+        assert_eq!(
+            pre.exemption_limit_paise,
+            SECTION_112A_EXEMPTION_PRE_FY25_PAISE
+        );
+        assert_eq!(pre.exemption_used_paise, 10_000_000);
+        assert_eq!(pre.exemption_remaining_paise, 0);
+
+        let none_jur = compute_fifo_summary(
+            &txs,
+            &HashMap::new(),
+            TaxJurisdiction::None,
+            "2024-03-31",
+            true,
+            &categories,
+        )
+        .unwrap();
+        assert_eq!(none_jur.exemption_limit_paise, 0);
+        assert_eq!(none_jur.exemption_used_paise, 0);
+        assert_eq!(none_jur.exemption_remaining_paise, 0);
+        assert!(none_jur.open_lots.iter().all(|l| !l.harvest_eligible));
+    }
+
+    #[test]
+    fn fifo_stcl_reduces_112a_before_exemption_and_guard_threshold() {
+        let mut categories = HashMap::new();
+        categories.insert("INFEQ1".to_string(), TaxCategory::EquityDomestic);
+        categories.insert("INFEQ2".to_string(), TaxCategory::EquityDomestic);
+        let mut navs = HashMap::new();
+        navs.insert("INFEQ2".to_string(), 80_000_000); // ₹80/unit -> loss vs ₹100 cost
+
+        // Realized 112A LTCG = 1.5L, STCL = -0.5L -> net 112A = 1.0L (fully inside 1.25L exemption!)
+        let txs = vec![
+            mk_tx("F1", "INFEQ1", "2024-01-01", "BUY", 1_000_000, 10_000_000),
+            mk_tx("F1", "INFEQ1", "2026-06-01", "SELL", 1_000_000, 25_000_000),
+            mk_tx("F2", "INFEQ1", "2026-05-01", "BUY", 1_000_000, 10_000_000),
+            mk_tx("F2", "INFEQ1", "2026-06-02", "SELL", 1_000_000, 5_000_000),
+            mk_tx("F3", "INFEQ2", "2026-07-01", "BUY", 1_000_000, 10_000),
+        ];
+
+        let guarded = compute_fifo_summary(
+            &txs,
+            &navs,
+            TaxJurisdiction::In,
+            "2026-12-27",
+            true,
+            &categories,
+        )
+        .unwrap();
+        assert_eq!(guarded.net_112a_ltcg_paise, 10_000_000);
+        assert_eq!(guarded.exemption_used_paise, 10_000_000);
+        assert_eq!(guarded.exemption_remaining_paise, 2_500_000);
+        // No taxable gain remains -> loss harvest guard blocks harvesting F3 loss
+        assert!(!guarded.open_lots[0].harvest_eligible);
+
+        let unguarded = compute_fifo_summary(
+            &txs,
+            &navs,
+            TaxJurisdiction::In,
+            "2026-12-27",
+            false,
+            &categories,
+        )
+        .unwrap();
+        assert!(unguarded.open_lots[0].harvest_eligible);
+    }
+
+    #[test]
+    fn xirr_edge_cases_and_one_year_accuracy() {
+        assert_eq!(compute_xirr_fraction(&[]), None);
+        assert_eq!(compute_xirr_fraction(&[(0, -10_000)]), None);
+        assert_eq!(compute_xirr_fraction(&[(0, -10_000), (365, -5_000)]), None);
+        assert_eq!(compute_xirr_fraction(&[(0, 10_000), (365, 5_000)]), None);
+        assert_eq!(
+            compute_xirr_fraction(&[(100, -10_000), (100, 11_000)]),
+            None
+        );
+
+        // +10% over exactly 365 days
+        let r_pos = compute_xirr_fraction(&[(0, -1_000_000), (365, 1_100_000)]).unwrap();
+        assert!((r_pos - 0.10).abs() < 0.0005, "got {r_pos}");
+
+        // -50% over exactly 365 days
+        let r_neg = compute_xirr_fraction(&[(0, -1_000_000), (365, 500_000)]).unwrap();
+        assert!((r_neg - (-0.50)).abs() < 0.001, "got {r_neg}");
     }
 }

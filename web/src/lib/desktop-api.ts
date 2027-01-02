@@ -21,6 +21,8 @@ export interface BucketConfig {
     isin: string;
     name: string;
     weight_bps: number;
+    band_lower_bps?: number;
+    band_upper_bps?: number;
     tax_category: string;
     exit_load_days: number;
   }>;
@@ -294,6 +296,47 @@ export async function clearAllTransactions(): Promise<number> {
   const tauri = getTauri();
   if (tauri) return tauri.invoke<number>('clear_all_transactions');
   return httpJson<number>('/api/v1/transactions', { method: 'DELETE' });
+}
+
+export async function exportLedgerBackup(): Promise<Uint8Array> {
+  const tauri = getTauri();
+  if (tauri) {
+    const bytes = await tauri.invoke<number[]>('export_ledger_backup');
+    return new Uint8Array(bytes);
+  }
+  const token = getAuthToken();
+  const headers: Record<string, string> = {};
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const res = await fetch('/api/v1/backup/export', { headers });
+  if (res.status === 401) throw new AuthError();
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
+export async function restoreLedgerBackup(bytes: Uint8Array): Promise<number> {
+  const tauri = getTauri();
+  if (tauri) {
+    return tauri.invoke<number>('restore_ledger_backup', bytes);
+  }
+  const token = getAuthToken();
+  const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const body = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(body).set(bytes);
+  const res = await fetch('/api/v1/backup/restore', {
+    method: 'POST',
+    headers,
+    body
+  });
+  if (res.status === 401) throw new AuthError();
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<number>;
 }
 
 export async function getNavCacheStatus(): Promise<NavCacheStatus> {

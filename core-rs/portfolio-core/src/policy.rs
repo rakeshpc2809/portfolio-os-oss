@@ -54,6 +54,12 @@ pub struct SchemeRule {
     pub name: String,
     /// Intra-bucket target weight in basis points (0..=10_000).
     pub weight_bps: u16,
+    /// Optional intra-bucket lower tolerance band in basis points (0..=10_000).
+    #[serde(default)]
+    pub band_lower_bps: u16,
+    /// Optional intra-bucket upper tolerance band in basis points (0..=10_000).
+    #[serde(default)]
+    pub band_upper_bps: u16,
     pub tax_category: TaxCategory,
     /// Exit load window in days (decoupled from LTCG holding period).
     pub exit_load_days: u16,
@@ -311,6 +317,7 @@ impl PolicyConfig {
                 }
             }
             // Enforce strict 1 scheme -> 1 bucket mapping in v1.0.
+            let mut scheme_weight_sum: u32 = 0;
             for scheme in &bucket.schemes {
                 if !seen_isins.insert(&scheme.isin) {
                     return Err(format!(
@@ -318,6 +325,25 @@ impl PolicyConfig {
                         scheme.isin
                     ));
                 }
+                if scheme.weight_bps > BPS_TOTAL {
+                    return Err(format!(
+                        "Weight for scheme {} must be between 0 and 10,000 bps.",
+                        scheme.isin
+                    ));
+                }
+                if scheme.band_lower_bps > BPS_TOTAL || scheme.band_upper_bps > BPS_TOTAL {
+                    return Err(format!(
+                        "Drift bands for scheme {} must be between 0 and 10,000 bps.",
+                        scheme.isin
+                    ));
+                }
+                scheme_weight_sum += u32::from(scheme.weight_bps);
+            }
+            if scheme_weight_sum > u32::from(BPS_TOTAL) {
+                return Err(format!(
+                    "Fund weights inside bucket '{}' sum to {} bps (cannot exceed 10,000 bps).",
+                    bucket.name, scheme_weight_sum
+                ));
             }
         }
 

@@ -130,6 +130,55 @@
   --radius-card: var(--radius-md);
 }
 
+/* Light Theme Override (crisp alabaster-slate surfaces, high-contrast ink) */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-void:          oklch(94.5% 0.006 255);
+  --bg-canvas:        oklch(97.5% 0.004 255);
+  --bg-surface:       oklch(100.0% 0.000 0);
+  --bg-elevated:      oklch(95.8% 0.006 255);
+  --bg-hover:         oklch(92.8% 0.008 255);
+  --bg-modal:         oklch(100.0% 0.000 0);
+  --border-hair:      oklch(88.0% 0.008 255);
+  --border-strong:    oklch(76.0% 0.012 255);
+  --border-input:     oklch(62.0% 0.015 255);
+  --edge-highlight:   inset 0 1px 0 oklch(100% 0 0 / 0.8);
+
+  --ink-primary:      oklch(18.0% 0.012 260);
+  --ink-secondary:    oklch(34.0% 0.014 260);
+  --ink-muted:        oklch(47.0% 0.014 260);
+  --ink-dim:          oklch(52.0% 0.014 260);
+
+  --bucket-core:      oklch(48.0% 0.145 245);
+  --bucket-satellite: oklch(46.0% 0.165 295);
+  --bucket-gold:      oklch(54.0% 0.145 80);
+  --bucket-liquid:    oklch(46.0% 0.125 178);
+  --bucket-legacy:    oklch(48.0% 0.020 260);
+
+  --state-ok:          oklch(45.0% 0.145 148);
+  --state-ok-soft:     oklch(94.0% 0.035 148);
+  --state-action:      oklch(46.0% 0.135 225);
+  --state-action-soft: oklch(93.5% 0.035 225);
+  --state-warn:        oklch(52.0% 0.160 54);
+  --state-warn-soft:   oklch(94.5% 0.042 64);
+  --state-danger:      oklch(48.0% 0.175 18);
+  --state-danger-soft: oklch(94.5% 0.040 18);
+
+  --shadow-card: 0 1px 2px oklch(20% 0.01 260 / 0.06);
+  --shadow-overlay: 0 20px 50px oklch(20% 0.01 260 / 0.18), 0 0 0 1px oklch(20% 0.01 260 / 0.08);
+
+  --surface-void: oklch(95.0% 0.006 255);
+  --surface-card-hover: oklch(96.8% 0.005 255);
+
+  --accent-amber-bright: oklch(42.0% 0.155 54);
+  --accent-cyan-bright: oklch(40.0% 0.140 225);
+  --accent-emerald-bright: oklch(38.0% 0.145 148);
+  --accent-rose-bright: oklch(42.0% 0.180 18);
+  --accent-violet-bright: oklch(40.0% 0.165 295);
+  --accent-violet-bg: oklch(94.0% 0.035 295);
+}
+
 /* Global Zen Blur Privacy Mask (covers currency AND folio/PII) */
 [data-quiet="true"] :is([data-sensitive="currency"], [data-sensitive="pii"]) {
   filter: blur(8px);

@@ -38,7 +38,7 @@ portfolio-os/
 │   ├── portfolio-core/     # Pure Rust library: SQLite, Policy, Rebalancer, CSV/CAS Import, AMFI NAV, FIFO Tax
 │   └── portfolio-server/   # Optional localhost HTTP wrapper (127.0.0.1, Bearer auth + Host guard)
 ├── src-tauri/              # Tauri v2 native desktop shell (strict CSP, in-process IPC to portfolio-core)
-├── web/                    # Svelte 5 UI (4-tab workspace, Dashboard Charts, Rebalance Waterfall, Zen Blur)
+├── web/                    # Svelte 5 UI (5-tab workspace, Dashboard Charts, Rebalance Waterfall, Zen Blur)
 ├── scripts/                # Version-parity checker & SQLite backup helper
 └── docs/                   # Architecture, optional reference configs (docs/examples/), screenshots
 ```
@@ -87,7 +87,12 @@ cargo run -p portfolio-server
 
 ## Verifying Downloads & Unsigned Installers
 
-Release installers are currently **unsigned** (no Apple Developer ID or Windows Authenticode certificate configured yet):
+Release installers are currently **unsigned** (no Apple Developer ID or Windows Authenticode certificate configured yet). Release tags should be GPG/SSH signed (`git tag -s vX.Y.Z`) when maintainers have signing keys configured.
+
+**Published platform architectures:**
+- **Linux:** `x86_64` (`amd64` `.deb` and `.AppImage`)
+- **macOS:** Apple Silicon (`aarch64` `.dmg`/`.app`)
+- **Windows:** `x86_64` (`.msi` and NSIS `.exe`)
 
 - **macOS Gatekeeper:** Right-click the app → **Open**, or run `xattr -cr /Applications/"Portfolio OS.app"` after verifying the checksum.
 - **Windows SmartScreen:** Click **More info → Run anyway** only after verifying the checksum and provenance below.
@@ -96,7 +101,7 @@ Verify downloads against the published `SHA256SUMS.txt` and GitHub build provena
 
 ```bash
 sha256sum -c SHA256SUMS.txt --ignore-missing
-gh attestation verify Portfolio.OS_0.1.6_amd64.deb -R rakeshpc2809/portfolio-os-oss
+gh attestation verify Portfolio.OS_0.2.1_amd64.deb -R rakeshpc2809/portfolio-os-oss
 ```
 
 ---
