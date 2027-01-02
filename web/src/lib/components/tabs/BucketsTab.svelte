@@ -1,6 +1,15 @@
 <script lang="ts">
-  import { fmtPct } from '../../state/portfolio-helpers';
-  import type { BucketRole, PolicyConfig } from '../../desktop-api';
+  import { fmtPct } from '../../formatters';
+  import type { BucketConfig, BucketRole, PolicyConfig } from '../../desktop-api';
+
+  const PALETTE = [
+    'var(--bucket-core)',
+    'var(--bucket-satellite)',
+    'var(--bucket-gold)',
+    'var(--bucket-liquid)',
+    'var(--bucket-legacy)',
+    'var(--state-action)'
+  ];
 
   const TAX_CATEGORIES = [
     { value: 'EQUITY_DOMESTIC', label: 'Equity (12m / 112A)' },
@@ -13,52 +22,127 @@
 
   interface Props {
     policy: PolicyConfig;
-    activeTargetSumBps: number;
     discoveredUnmappedIsins: Array<{ isin: string; name: string }>;
-    onAddBucket: () => void;
-    onRemoveBucket: (id: string) => void;
-    onAssignScheme: (
-      isin: string,
-      name: string,
-      bucketId: string,
-      taxCategory?: string,
-      exitLoadDays?: number
-    ) => void;
-    onRemoveScheme: (bucketId: string, isin: string) => void;
-    onSavePolicy: () => void;
+    onSavePolicy: (nextPolicy: PolicyConfig) => Promise<void> | void;
     onValidationError: (msg: string) => void;
   }
 
   let {
     policy,
-    activeTargetSumBps,
     discoveredUnmappedIsins,
-    onAddBucket,
-    onRemoveBucket,
-    onAssignScheme,
-    onRemoveScheme,
     onSavePolicy,
     onValidationError
   }: Props = $props();
 
+  function clonePolicy(p: PolicyConfig): PolicyConfig {
+    return structuredClone($state.snapshot(p));
+  }
+
+  let draft = $state<PolicyConfig>({
+    preset_id: '',
+    base_currency: 'INR',
+    tax_jurisdiction: 'IN',
+    buckets: [],
+    triggers: {
+      mode: 'ABSOLUTE_BAND',
+      relative_band_bps: 2500,
+      cooldown_days: 30,
+      min_trade_paise: 100000,
+      harmful_loss_harvest_guard: true,
+      scheduled_harvest_months: [3],
+      liquid_hard_cap_bps: 1500,
+      taxable_trim_fraction_bps: 5000,
+      marginal_slab_bps: 3000
+    }
+  });
+  let lastSavedJson = $state('');
   let newSchemeIsin = $state('');
   let newSchemeName = $state('');
   let newSchemeBucketId = $state('');
   let newSchemeTaxCategory = $state('EQUITY_DOMESTIC');
   let newSchemeExitLoadDays = $state(0);
 
+  // Sync draft when saved policy updates from parent (only if user has no unsaved edits or policy JSON changed).
   $effect(() => {
-    if (!newSchemeBucketId && policy.buckets.length > 0) {
-      newSchemeBucketId = policy.buckets[0].id;
+    const incomingJson = JSON.stringify(policy);
+    if (incomingJson !== lastSavedJson) {
+      draft = clonePolicy(policy);
+      lastSavedJson = incomingJson;
     }
   });
+
+  $effect(() => {
+    if (!newSchemeBucketId && draft.buckets.length > 0) {
+      newSchemeBucketId = draft.buckets[0].id;
+    } else if (newSchemeBucketId && !draft.buckets.some((b) => b.id === newSchemeBucketId)) {
+      newSchemeBucketId = draft.buckets[0]?.id ?? '';
+    }
+  });
+
+  const activeTargetSumBps = $derived(
+    draft.buckets
+      .filter((b) => b.role === 'ACTIVE')
+      .reduce((acc, b) => acc + Number(b.target_bps || 0), 0)
+  );
+  const isDirty = $derived(JSON.stringify(draft) !== lastSavedJson);
+
+  function addBucket() {
+    const idx = draft.buckets.length + 1;
+    const next: BucketConfig = {
+      id: `bucket_${Date.now().toString(36)}`,
+      name: `New Bucket ${idx}`,
+      color: PALETTE[(idx - 1) % PALETTE.length],
+      role: 'ACTIVE',
+      target_bps: 0,
+      band_lower_bps: 500,
+      band_upper_bps: 500,
+      is_liquid_sink: false,
+      schemes: []
+    };
+    draft.buckets = [...draft.buckets, next];
+  }
+
+  function removeBucket(id: string) {
+    draft.buckets = draft.buckets.filter((b) => b.id !== id);
+  }
+
+  function assignScheme(
+    isin: string,
+    name: string,
+    bucketId: string,
+    taxCategory = 'EQUITY_DOMESTIC',
+    exitLoadDays = 0
+  ) {
+    const cleanIsin = isin.trim().toUpperCase();
+    if (!cleanIsin || !bucketId) return;
+    for (const b of draft.buckets) {
+      b.schemes = b.schemes.filter((s) => s.isin !== cleanIsin);
+    }
+    const target = draft.buckets.find((b) => b.id === bucketId);
+    if (!target) return;
+    target.schemes = [
+      ...target.schemes,
+      {
+        isin: cleanIsin,
+        name: name.trim() || cleanIsin,
+        weight_bps: 0,
+        tax_category: taxCategory,
+        exit_load_days: Math.max(0, Number(exitLoadDays) || 0)
+      }
+    ];
+  }
+
+  function removeScheme(bucketId: string, isin: string) {
+    const target = draft.buckets.find((b) => b.id === bucketId);
+    if (target) target.schemes = target.schemes.filter((s) => s.isin !== isin);
+  }
 
   function handleAddManualScheme() {
     if (!newSchemeIsin.trim() || !newSchemeBucketId) {
       onValidationError('Enter an ISIN and pick a bucket.');
       return;
     }
-    onAssignScheme(
+    assignScheme(
       newSchemeIsin,
       newSchemeName,
       newSchemeBucketId,
@@ -69,22 +153,45 @@
     newSchemeName = '';
     newSchemeExitLoadDays = 0;
   }
+
+  function revertDraft() {
+    draft = clonePolicy(policy);
+  }
+
+  async function saveDraft() {
+    const snapshot = clonePolicy(draft);
+    await onSavePolicy(snapshot);
+  }
+
+  // Filter out ISINs already assigned in the local unsaved draft so UI updates immediately.
+  const remainingUnmapped = $derived.by(() => {
+    const mapped = new Set<string>();
+    for (const b of draft.buckets) {
+      for (const s of b.schemes) mapped.add(s.isin);
+    }
+    return discoveredUnmappedIsins.filter((item) => !mapped.has(item.isin));
+  });
 </script>
 
 <div class="card">
   <div class="card-head-row">
     <div>
-      <h3>Buckets &amp; Targets</h3>
+      <div class="title-with-pill">
+        <h3>Buckets &amp; Targets</h3>
+        {#if isDirty}
+          <span class="pill pill-stcg">Unsaved changes</span>
+        {/if}
+      </div>
       <p class="subtitle">
-        Manually add, rename, or remove buckets and assign their target allocations.
+        Add, rename, or remove buckets and assign their target allocations. Changes apply only when you click Save Policy.
       </p>
     </div>
-    <button type="button" class="btn-secondary" onclick={onAddBucket}>+ Add Bucket</button>
+    <button type="button" class="btn-secondary" onclick={addBucket}>+ Add Bucket</button>
   </div>
 
   <div class="bucket-editor">
-    {#each policy.buckets as bucket (bucket.id)}
-      <div class="bucket-block" style="border-left: 3px solid {bucket.color || '#73dac6'};">
+    {#each draft.buckets as bucket (bucket.id)}
+      <div class="bucket-block" style="border-left: 3px solid {bucket.color || 'var(--bucket-core)'};">
         <div class="editor-row">
           <span class="role-dot role-{bucket.role.toLowerCase()}" title={bucket.role}></span>
           <input
@@ -115,7 +222,7 @@
               disabled={bucket.role !== 'ACTIVE'}
               oninput={(e) => {
                 const val = Number((e.currentTarget as HTMLInputElement).value);
-                bucket.target_bps = Math.round(val * 100);
+                if (Number.isFinite(val)) bucket.target_bps = Math.round(val * 100);
               }}
             />
           </label>
@@ -129,9 +236,12 @@
               value={bucket.band_lower_bps / 100}
               disabled={bucket.role !== 'ACTIVE'}
               oninput={(e) => {
-                const val = Math.round(Number((e.currentTarget as HTMLInputElement).value) * 100);
-                bucket.band_lower_bps = val;
-                bucket.band_upper_bps = val;
+                const raw = Number((e.currentTarget as HTMLInputElement).value);
+                if (Number.isFinite(raw)) {
+                  const val = Math.round(raw * 100);
+                  bucket.band_lower_bps = val;
+                  bucket.band_upper_bps = val;
+                }
               }}
             />
           </label>
@@ -139,7 +249,7 @@
             <input type="checkbox" bind:checked={bucket.is_liquid_sink} />
             Liquid sink
           </label>
-          <button type="button" class="btn-danger" onclick={() => onRemoveBucket(bucket.id)}>
+          <button type="button" class="btn-danger" onclick={() => removeBucket(bucket.id)}>
             Delete
           </button>
         </div>
@@ -168,7 +278,7 @@
                 <button
                   type="button"
                   class="btn-link"
-                  onclick={() => onRemoveScheme(bucket.id, scheme.isin)}
+                  onclick={() => removeScheme(bucket.id, scheme.isin)}
                 >
                   Remove
                 </button>
@@ -182,57 +292,62 @@
 
   <div class="save-bar">
     <span class:sum-bad={activeTargetSumBps !== 10000}>
-      Active target sum: {fmtPct(activeTargetSumBps)} (must be 100.0%)
+      Active target sum: <strong class="mono">{fmtPct(activeTargetSumBps)}</strong> (must be 100.0%)
     </span>
-    <label class="inline-field">
-      Tax Slab
-      <select
-        aria-label="Marginal income tax slab"
-        value={policy.triggers.marginal_slab_bps ?? 3000}
-        onchange={(e) => {
-          policy.triggers.marginal_slab_bps = Number((e.currentTarget as HTMLSelectElement).value);
-        }}
+    <div class="save-actions">
+      <label class="inline-field">
+        Tax Slab
+        <select
+          aria-label="Marginal income tax slab"
+          value={draft.triggers.marginal_slab_bps ?? 3000}
+          onchange={(e) => {
+            draft.triggers.marginal_slab_bps = Number((e.currentTarget as HTMLSelectElement).value);
+          }}
+        >
+          <option value={0}>0%</option>
+          <option value={500}>5%</option>
+          <option value={1000}>10%</option>
+          <option value={1500}>15%</option>
+          <option value={2000}>20%</option>
+          <option value={3000}>30%</option>
+        </select>
+      </label>
+      {#if isDirty}
+        <button type="button" class="btn-secondary" onclick={revertDraft}>Revert</button>
+      {/if}
+      <button
+        type="button"
+        class="btn-primary"
+        disabled={activeTargetSumBps !== 10000}
+        onclick={() => void saveDraft()}
       >
-        <option value={0}>0%</option>
-        <option value={500}>5%</option>
-        <option value={1000}>10%</option>
-        <option value={1500}>15%</option>
-        <option value={2000}>20%</option>
-        <option value={3000}>30%</option>
-      </select>
-    </label>
-    <button
-      type="button"
-      class="btn-primary"
-      disabled={activeTargetSumBps !== 10000}
-      onclick={onSavePolicy}
-    >
-      Save Policy
-    </button>
+        Save Policy
+      </button>
+    </div>
   </div>
 </div>
 
-{#if discoveredUnmappedIsins.length > 0}
+{#if remainingUnmapped.length > 0}
   <div class="card">
-    <h3>Unmapped ISINs ({discoveredUnmappedIsins.length})</h3>
+    <h3>Unmapped ISINs ({remainingUnmapped.length})</h3>
     <p class="subtitle">
       Assign each imported fund to a bucket so it appears in your rebalance plan and gets the right
       tax holding rule.
     </p>
     <ul class="scheme-list">
-      {#each discoveredUnmappedIsins as item (item.isin)}
+      {#each remainingUnmapped as item (item.isin)}
         <li>
           <span class="mono">{item.isin}</span>
           <span class="scheme-name">{item.name}</span>
           <select
-            aria-label="Assign bucket"
+            aria-label={`Assign bucket for ${item.isin}`}
             onchange={(e) => {
               const val = (e.currentTarget as HTMLSelectElement).value;
-              if (val) onAssignScheme(item.isin, item.name, val);
+              if (val) assignScheme(item.isin, item.name, val);
             }}
           >
             <option value="">Assign to bucket…</option>
-            {#each policy.buckets as b (b.id)}
+            {#each draft.buckets as b (b.id)}
               <option value={b.id}>{b.name}</option>
             {/each}
           </select>
@@ -245,10 +360,22 @@
 <div class="card">
   <h3>Add Scheme ISIN Manually</h3>
   <div class="cas-row">
-    <input type="text" placeholder="ISIN (e.g. INF879O01027)" bind:value={newSchemeIsin} />
-    <input type="text" placeholder="Scheme name (optional)" bind:value={newSchemeName} />
+    <label class="sr-only" for="manual-scheme-isin">Scheme ISIN</label>
+    <input
+      id="manual-scheme-isin"
+      type="text"
+      placeholder="ISIN (e.g. INF879O01027)"
+      bind:value={newSchemeIsin}
+    />
+    <label class="sr-only" for="manual-scheme-name">Scheme name</label>
+    <input
+      id="manual-scheme-name"
+      type="text"
+      placeholder="Scheme name (optional)"
+      bind:value={newSchemeName}
+    />
     <select bind:value={newSchemeBucketId} aria-label="Target bucket">
-      {#each policy.buckets as b (b.id)}
+      {#each draft.buckets as b (b.id)}
         <option value={b.id}>{b.name}</option>
       {/each}
     </select>
@@ -260,3 +387,19 @@
     <button type="button" class="btn-secondary" onclick={handleAddManualScheme}>Add</button>
   </div>
 </div>
+
+<style>
+  .title-with-pill {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+  }
+
+  .save-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+</style>

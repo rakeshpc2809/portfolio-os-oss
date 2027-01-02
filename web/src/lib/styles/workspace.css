@@ -66,8 +66,8 @@
   background: var(--state-warn);
   color: var(--bg-canvas);
   border-radius: var(--radius-xs);
-  font-size: 0.68rem;
-  padding: 0.05rem 0.42rem;
+  font-size: 0.75rem;
+  padding: 0.08rem 0.44rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -501,7 +501,7 @@
   display: inline-block;
   padding: 0.14rem 0.5rem;
   border-radius: var(--radius-xs);
-  font-size: 0.68rem;
+  font-size: 0.75rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   margin-right: 0.2rem;

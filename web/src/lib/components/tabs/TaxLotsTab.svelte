@@ -180,15 +180,16 @@
                 <tbody>
                   {#each group.lots as lot, idx (`${idx}-${lot.acquired_date}-${lot.units_micros}-${lot.cost_basis_paise}`)}
                     <tr>
-                      <td>{lot.acquired_date}</td>
-                      <td class="num">{lot.holding_days}d</td>
-                      <td class="num">{fmtQty(lot.units_micros)}</td>
-                      <td class="num">{fmtMoney(lot.cost_basis_paise)}</td>
-                      <td class="num">
+                      <td class="mono">{lot.acquired_date}</td>
+                      <td class="num mono">{lot.holding_days}d</td>
+                      <td class="num mono" data-sensitive="currency">{fmtQty(lot.units_micros)}</td>
+                      <td class="num mono" data-sensitive="currency">{fmtMoney(lot.cost_basis_paise)}</td>
+                      <td class="num mono" data-sensitive="currency">
                         {lot.current_value_paise !== null ? fmtMoney(lot.current_value_paise) : 'No NAV'}
                       </td>
                       <td
-                        class="num"
+                        class="num mono"
+                        data-sensitive="currency"
                         class:val-pos={lot.unrealized_gain_paise !== null && lot.unrealized_gain_paise >= 0}
                         class:val-neg={lot.unrealized_gain_paise !== null && lot.unrealized_gain_paise < 0}
                       >
@@ -200,6 +201,9 @@
                         <span class="pill" class:pill-ltcg={lot.is_ltcg} class:pill-stcg={!lot.is_ltcg}>
                           {lot.is_ltcg ? 'LTCG' : 'STCG'}
                         </span>
+                        {#if !lot.is_ltcg && lot.holding_days >= 275 && lot.holding_days < 366}
+                          <span class="pill pill-harvest mono">{Math.max(1, 366 - lot.holding_days)}d → LTCG</span>
+                        {/if}
                         {#if lot.harvest_eligible}
                           <span class="pill pill-harvest">Harvest</span>
                         {/if}

@@ -133,12 +133,12 @@ STEPS = [
         const el = document.getElementById('tab-overview');
         if (!el) return 'MISSING_TAB';
         el.click();
-        return document.querySelectorAll('.kpi-box').length >= 4 ? 'OK' : 'NO_KPI_BOXES';
+        return (document.querySelector('.hero-bento') && document.querySelectorAll('.bento-card').length >= 2 && document.querySelector('svg.donut-svg')) ? 'OK' : 'NO_HERO_BENTO';
     })()""", None),
     ("buckets-tab", "document.getElementById('tab-buckets')?.click(); 'OK'",
-     "(() => { const t = document.getElementById('tab-buckets')?.getAttribute('aria-selected'); const p = document.getElementById('panel-buckets'); const h = p ? !p.hidden : false; const txt = p?.textContent?.includes('Tax Slab'); return (t === 'true' && h && txt) ? 'OK' : ('BAD_BUCKETS:' + t + ':' + h + ':' + txt); })()"),
+     "(() => { const t = document.getElementById('tab-buckets')?.getAttribute('aria-current'); const p = document.getElementById('panel-buckets'); const h = p ? !p.hidden : false; const txt = p?.textContent?.includes('Tax Slab'); return (t === 'page' && h && txt) ? 'OK' : ('BAD_BUCKETS:' + t + ':' + h + ':' + txt); })()"),
     ("import-tab", "document.getElementById('tab-import')?.click(); 'OK'",
-     "(() => { const t = document.getElementById('tab-import')?.getAttribute('aria-selected'); const p = document.getElementById('panel-import'); const h = p ? !p.hidden : false; const txt = p?.textContent?.includes('Import CAS PDF'); return (t === 'true' && h && txt) ? 'OK' : ('BAD_IMPORT:' + t + ':' + h + ':' + txt); })()"),
+     "(() => { const t = document.getElementById('tab-import')?.getAttribute('aria-current'); const p = document.getElementById('panel-import'); const h = p ? !p.hidden : false; const txt = p?.textContent?.includes('Import CAS PDF'); return (t === 'page' && h && txt) ? 'OK' : ('BAD_IMPORT:' + t + ':' + h + ':' + txt); })()"),
     ("tax-tab", "document.getElementById('tab-tax')?.click(); 'OK'",
      """(() => {
         const btn = document.querySelector('#panel-tax .lot-group-head');
@@ -149,7 +149,7 @@ STEPS = [
     ("tax-expanded", "'OK'",
      "document.querySelectorAll('#panel-tax .lot-group-body tbody tr').length >= 1 ? 'OK' : 'LOT_DID_NOT_EXPAND'"),
     ("projections-tab", "document.getElementById('tab-projections')?.click(); 'OK'",
-     "document.getElementById('tab-projections')?.getAttribute('aria-selected') === 'true' ? 'OK' : 'BAD_PROJ'"),
+     "document.getElementById('tab-projections')?.getAttribute('aria-current') === 'page' ? 'OK' : 'BAD_PROJ'"),
     ("projections-chart", """(() => {
         const svg = document.querySelector('#panel-projections svg.proj-svg');
         if (!svg) return 'NO_PROJ_SVG';
@@ -159,7 +159,7 @@ STEPS = [
         return 'OK';
     })()""", None),
     ("overview-return", "document.getElementById('tab-overview')?.click(); 'OK'",
-     "document.getElementById('tab-overview')?.getAttribute('aria-selected') === 'true' ? 'OK' : 'BAD_RETURN'"),
+     "document.getElementById('tab-overview')?.getAttribute('aria-current') === 'page' ? 'OK' : 'BAD_RETURN'"),
 ]
 
 

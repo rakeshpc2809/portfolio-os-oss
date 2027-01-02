@@ -1,57 +1,180 @@
 <script lang="ts">
-  import { isDesktopApp, type CsvImportPreview, type ParsedCasText } from '../../desktop-api';
+  import {
+    clearAllTransactions,
+    commitCsvImport,
+    commitParsedTransactions,
+    ingestAmfiNavTxt,
+    isDesktopApp,
+    parseCasPdf,
+    previewCsvImport,
+    undoImportBatch,
+    type CsvImportPreview,
+    type NavCacheStatus,
+    type ParsedCasText
+  } from '../../desktop-api';
+  import { mergeParsedCasResults } from '../../state/portfolio-helpers';
+  import { toasts } from '../../state/toast.svelte';
 
   interface Props {
-    csvText: string;
-    csvPreview: CsvImportPreview | null;
-    lastBatchId: string | null;
-    casFiles: File[];
-    casPassword: string;
-    casParsing: boolean;
-    casCommitting: boolean;
-    casResult: ParsedCasText | null;
     syncingNavs: boolean;
-    manualNavText: string;
-    confirmClearLedger: boolean;
-    onCasFilesChange: (files: File[]) => void;
-    onCasPasswordChange: (pw: string) => void;
-    onParseCasPdf: () => void;
-    onCommitCasTransactions: () => void;
-    onCsvTextChange: (text: string) => void;
-    onPreviewCsv: () => void;
-    onCommitCsv: () => void;
-    onUndoLastImport: () => void;
-    onManualNavTextChange: (text: string) => void;
-    onManualNavImport: () => void;
-    onSetConfirmClear: (val: boolean) => void;
-    onClearAllTransactions: () => void;
+    onLedgerChanged: (statusMsg: string, navStatus?: NavCacheStatus) => Promise<void>;
+    onDiscoveredSchemes: (schemes: Array<{ isin: string; name: string }>) => void;
+    onError: (err: unknown) => void;
   }
 
-  let {
-    csvText,
-    csvPreview,
-    lastBatchId,
-    casFiles,
-    casPassword,
-    casParsing,
-    casCommitting,
-    casResult,
-    syncingNavs,
-    manualNavText,
-    confirmClearLedger,
-    onCasFilesChange,
-    onCasPasswordChange,
-    onParseCasPdf,
-    onCommitCasTransactions,
-    onCsvTextChange,
-    onPreviewCsv,
-    onCommitCsv,
-    onUndoLastImport,
-    onManualNavTextChange,
-    onManualNavImport,
-    onSetConfirmClear,
-    onClearAllTransactions
-  }: Props = $props();
+  let { syncingNavs, onLedgerChanged, onDiscoveredSchemes, onError }: Props = $props();
+
+  let csvText = $state('');
+  let csvPreview = $state<CsvImportPreview | null>(null);
+  let lastBatchId = $state<string | null>(null);
+  let casFiles = $state<File[]>([]);
+  let casPassword = $state('');
+  let casParsing = $state(false);
+  let casCommitting = $state(false);
+  let casResult = $state<ParsedCasText | null>(null);
+  let manualNavText = $state('');
+  let importingNav = $state(false);
+  let clearDialogEl = $state<HTMLDialogElement | null>(null);
+
+  async function handleParseCasPdf() {
+    if (casFiles.length === 0) {
+      onError(new Error('Please select one or more CAS PDF files first.'));
+      return;
+    }
+    casParsing = true;
+    casResult = null;
+    try {
+      const parsedList: ParsedCasText[] = [];
+      for (const file of casFiles) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        parsedList.push(await parseCasPdf(bytes, casPassword));
+      }
+      casResult = mergeParsedCasResults(parsedList);
+      onDiscoveredSchemes(
+        casResult.schemes.map((s) => ({ isin: s.isin, name: s.scheme_name || s.isin }))
+      );
+      toasts.push(
+        `Parsed ${casFiles.length} PDF${casFiles.length === 1 ? '' : 's'}: ${casResult.transactions.length} transactions ready.`,
+        'info'
+      );
+    } catch (err) {
+      onError(err);
+    } finally {
+      casPassword = '';
+      casParsing = false;
+    }
+  }
+
+  async function handleCommitCasTransactions() {
+    if (!casResult || casResult.transactions.length === 0) return;
+    casCommitting = true;
+    try {
+      const res = await commitParsedTransactions(casResult.transactions, 'cas_pdf');
+      const baseMsg =
+        res.inserted_count > 0
+          ? `Merged ${res.inserted_count} new CAS transactions (${res.skipped_duplicates} overlapping duplicates skipped).`
+          : `All ${res.skipped_duplicates} CAS transactions were already in your ledger (0 new rows added).`;
+      if (res.inserted_count > 0) {
+        lastBatchId = res.batch_id;
+        casResult = null;
+        toasts.push(`Merged ${res.inserted_count} CAS transactions.`, 'ok', {
+          actionLabel: 'Undo',
+          onAction: () => handleUndoLastImport()
+        });
+      }
+      try {
+        await onLedgerChanged(baseMsg);
+      } catch (fifoErr) {
+        const msg = fifoErr instanceof Error ? fifoErr.message : String(fifoErr);
+        if (msg.toLowerCase().includes('sell exceeds holdings')) {
+          toasts.push('Some sells are waiting on older purchases — upload your earlier CAS PDF.', 'warn');
+        } else {
+          throw fifoErr;
+        }
+      }
+    } catch (err) {
+      onError(err);
+    } finally {
+      casCommitting = false;
+    }
+  }
+
+  async function handlePreviewCsv() {
+    try {
+      csvPreview = await previewCsvImport(csvText);
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handleCommitCsv() {
+    try {
+      const res = await commitCsvImport(csvText, 'generic_csv');
+      if (res.inserted_count > 0) {
+        lastBatchId = res.batch_id;
+        csvPreview = null;
+        toasts.push(`Imported ${res.inserted_count} transactions.`, 'ok', {
+          actionLabel: 'Undo',
+          onAction: () => handleUndoLastImport()
+        });
+        await onLedgerChanged(
+          `Imported ${res.inserted_count} new transactions (${res.skipped_duplicates} duplicates skipped).`
+        );
+      } else {
+        toasts.push(`No new rows (${res.skipped_duplicates} duplicates skipped).`, 'info');
+      }
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handleUndoLastImport() {
+    if (!lastBatchId) return;
+    try {
+      const res = await undoImportBatch(lastBatchId);
+      lastBatchId = null;
+      toasts.push(`Undid import (${res.deleted_transactions} transactions removed).`, 'info');
+      await onLedgerChanged(`Undid import batch (${res.deleted_transactions} transactions removed).`);
+    } catch (err) {
+      onError(err);
+    }
+  }
+
+  async function handleManualNavImport() {
+    if (!manualNavText.trim()) return;
+    importingNav = true;
+    try {
+      const status = await ingestAmfiNavTxt(manualNavText);
+      manualNavText = '';
+      toasts.push(`Imported ${status.cached_count} AMFI NAV entries.`, 'ok');
+      await onLedgerChanged(
+        `Imported ${status.cached_count} AMFI NAV entries (latest: ${status.latest_nav_date ?? 'unknown'}).`,
+        status
+      );
+    } catch (err) {
+      onError(err);
+    } finally {
+      importingNav = false;
+    }
+  }
+
+  async function handleConfirmClearAll() {
+    try {
+      const deleted = await clearAllTransactions();
+      clearDialogEl?.close();
+      lastBatchId = null;
+      casResult = null;
+      csvPreview = null;
+      onDiscoveredSchemes([]);
+      toasts.push(`Cleared ${deleted} transactions.`, 'warn');
+      await onLedgerChanged(
+        `Cleared ${deleted} transactions. Your buckets, scheme mappings, and NAV cache were kept intact.`
+      );
+    } catch (err) {
+      clearDialogEl?.close();
+      onError(err);
+    }
+  }
 </script>
 
 <div class="card">
@@ -69,13 +192,12 @@
       aria-label="Select one or more CAS PDF files"
       onchange={(e) => {
         const input = e.currentTarget as HTMLInputElement;
-        onCasFilesChange(input.files ? Array.from(input.files) : []);
+        casFiles = input.files ? Array.from(input.files) : [];
       }}
     />
     <input
       type="password"
-      value={casPassword}
-      oninput={(e) => onCasPasswordChange((e.currentTarget as HTMLInputElement).value)}
+      bind:value={casPassword}
       placeholder="PDF password (e.g. PAN)"
       aria-label="CAS PDF password"
     />
@@ -83,7 +205,7 @@
       type="button"
       class="btn-primary"
       disabled={casFiles.length === 0 || casParsing}
-      onclick={onParseCasPdf}
+      onclick={() => void handleParseCasPdf()}
     >
       {casParsing
         ? 'Parsing...'
@@ -105,7 +227,7 @@
           type="button"
           class="btn-primary"
           disabled={casCommitting}
-          onclick={onCommitCasTransactions}
+          onclick={() => void handleCommitCasTransactions()}
         >
           {casCommitting
             ? 'Committing...'
@@ -127,20 +249,21 @@
   <h3>Import Broker CSV (Dry-Run Preview)</h3>
   <textarea
     rows="5"
-    value={csvText}
-    oninput={(e) => onCsvTextChange((e.currentTarget as HTMLTextAreaElement).value)}
+    bind:value={csvText}
     placeholder="folio,isin,date,type,units,amount"
     aria-label="Paste broker CSV"
   ></textarea>
   <div class="chips">
-    <button type="button" class="btn-secondary" onclick={onPreviewCsv}>Preview Diff</button>
+    <button type="button" class="btn-secondary" onclick={() => void handlePreviewCsv()}>
+      Preview Diff
+    </button>
     {#if csvPreview && csvPreview.new_rows.length > 0}
-      <button type="button" class="btn-primary" onclick={onCommitCsv}>
+      <button type="button" class="btn-primary" onclick={() => void handleCommitCsv()}>
         Commit {csvPreview.new_rows.length} New Rows
       </button>
     {/if}
     {#if lastBatchId}
-      <button type="button" class="btn-secondary" onclick={onUndoLastImport}>
+      <button type="button" class="btn-secondary" onclick={() => void handleUndoLastImport()}>
         Undo Last Import
       </button>
     {/if}
@@ -161,8 +284,7 @@
   </p>
   <textarea
     rows="3"
-    value={manualNavText}
-    oninput={(e) => onManualNavTextChange((e.currentTarget as HTMLTextAreaElement).value)}
+    bind:value={manualNavText}
     placeholder="Paste NAVAll.txt contents..."
     aria-label="Paste AMFI NAVAll.txt"
   ></textarea>
@@ -170,10 +292,10 @@
     <button
       type="button"
       class="btn-secondary"
-      disabled={!manualNavText.trim() || syncingNavs}
-      onclick={onManualNavImport}
+      disabled={!manualNavText.trim() || syncingNavs || importingNav}
+      onclick={() => void handleManualNavImport()}
     >
-      Import NAV Text
+      {importingNav ? 'Importing...' : 'Import NAV Text'}
     </button>
   </div>
 </div>
@@ -185,17 +307,86 @@
     buckets, scheme mappings, and NAV cache are kept intact.
   </p>
   <div class="chips">
-    {#if !confirmClearLedger}
-      <button type="button" class="btn-danger" onclick={() => onSetConfirmClear(true)}>
-        Clear Transactions
-      </button>
-    {:else}
-      <button type="button" class="btn-danger" onclick={onClearAllTransactions}>
-        Confirm: Delete All Transactions
-      </button>
-      <button type="button" class="btn-secondary" onclick={() => onSetConfirmClear(false)}>
-        Cancel
-      </button>
-    {/if}
+    <button type="button" class="btn-danger" onclick={() => clearDialogEl?.showModal()}>
+      Clear Transactions
+    </button>
   </div>
 </div>
+
+<dialog
+  bind:this={clearDialogEl}
+  class="confirm-dialog"
+  aria-label="Confirm clear all transactions"
+  onclick={(e) => {
+    if (e.target === clearDialogEl) clearDialogEl?.close();
+  }}
+>
+  <div class="confirm-panel">
+    <h3>Delete all imported transactions?</h3>
+    <p>
+      This removes every transaction from your local SQLite ledger. Your buckets, scheme mappings,
+      and AMFI NAV cache will remain intact.
+    </p>
+    <div class="confirm-actions">
+      <button type="button" class="btn-secondary" onclick={() => clearDialogEl?.close()}>
+        Cancel
+      </button>
+      <button type="button" class="btn-danger" onclick={() => void handleConfirmClearAll()}>
+        Delete All Transactions
+      </button>
+    </div>
+  </div>
+</dialog>
+
+<style>
+  .confirm-dialog {
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--ink-primary);
+    width: min(440px, calc(100vw - 2rem));
+  }
+
+  .confirm-dialog::backdrop {
+    background: oklch(4% 0.01 260 / 0.65);
+    backdrop-filter: blur(4px);
+  }
+
+  .confirm-panel {
+    background: var(--bg-modal);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-overlay);
+    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    transition: opacity var(--dur-micro) var(--ease-snappy), transform var(--dur-micro) var(--ease-snappy);
+  }
+
+  @starting-style {
+    .confirm-dialog[open] .confirm-panel {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+  }
+
+  .confirm-panel h3 {
+    margin: 0;
+    font-size: 1.05rem;
+  }
+
+  .confirm-panel p {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--ink-secondary);
+    line-height: 1.45;
+  }
+
+  .confirm-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 0.25rem;
+  }
+</style>

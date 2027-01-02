@@ -7,6 +7,8 @@
     investedPaise?: number;
     currentTotalPaise?: number;
     xirrBps?: number | null;
+    sec112aRemainingPaise?: number | null;
+    activeSipPaise?: number;
     currency?: string;
     zenMode?: boolean;
   }
@@ -25,11 +27,12 @@
     investedPaise = 0,
     currentTotalPaise = 0,
     xirrBps = null,
+    sec112aRemainingPaise = null,
+    activeSipPaise = 0,
     currency = 'INR',
     zenMode = false
   }: Props = $props();
 
-  // Never fabricate invested capital with a fake multiplier.
   const totalPaise = $derived(
     currentTotalPaise > 0
       ? currentTotalPaise
@@ -48,8 +51,9 @@
   const investedBarPct = $derived(hasRealCost ? Math.min(100, (investedPaise / barMax) * 100) : 0);
   const currentBarPct = $derived(Math.min(100, (totalPaise / barMax) * 100));
 
-  // Build crisp SVG donut arc segments (circumference = 2 * pi * 40 ≈ 251.33)
-  const CIRCUMFERENCE = 2 * Math.PI * 40;
+  // Crisp 240px SVG donut geometry (r = 88, stroke-width = 24)
+  const RADIUS = 88;
+  const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
   const donutSegments = $derived.by(() => {
     let offset = 0;
     return rows.map((r, i) => {
@@ -61,9 +65,10 @@
         pct: (r.current_bps / 100).toFixed(1),
         targetPct: (r.target_bps / 100).toFixed(1),
         deltaBps: r.current_bps - r.target_bps,
+        afterBps: r.after_inflow_bps,
         valuePaise: r.current_value_paise,
         color: PALETTE[i % PALETTE.length],
-        dasharray: `${len} ${CIRCUMFERENCE - len}`,
+        dasharray: `${Math.max(0, len - 2)} ${CIRCUMFERENCE - Math.max(0, len - 2)}`,
         dashoffset: -offset
       };
       offset += len;
@@ -79,372 +84,449 @@
   const fmtMoney = (paise: number) => formatCachedMoney(paise, currency, zenMode);
 </script>
 
-<div class="charts-stack" aria-label="Portfolio performance and allocation charts">
-  <!-- 4-KPI Real Performance Strip (instant tabular updates, zero RAF/layout thrash) -->
-  <div class="kpi-strip">
-    <div class="kpi-box kpi-emerald anim-rise">
-      <span class="kpi-label">Current Value</span>
-      <strong class="kpi-big tnum" data-sensitive="currency">{fmtMoney(totalPaise)}</strong>
+<section class="hero-bento" aria-label="Portfolio net worth and bucket allocation">
+  <!-- Left: Hero Portfolio Pulse -->
+  <div class="bento-card hero-pulse anim-rise">
+    <div class="pulse-eyebrow">
+      <span>Total Mutual Fund Value</span>
+      {#if xirrBps !== null && xirrBps !== undefined}
+        <span
+          class="xirr-badge tnum"
+          class:is-neg={xirrBps < 0}
+        >
+          {xirrText} XIRR
+        </span>
+      {/if}
     </div>
-    <div class="kpi-box kpi-cyan anim-rise anim-delay-1">
-      <span class="kpi-label">Invested Capital</span>
-      <strong class="kpi-big muted tnum" data-sensitive="currency">
-        {hasRealCost ? fmtMoney(investedPaise) : '—'}
-      </strong>
-    </div>
-    <div class="kpi-box anim-rise anim-delay-2 {gainPaise >= 0 ? 'kpi-emerald' : 'kpi-rose'}">
-      <span class="kpi-label">Unrealized Gain</span>
+
+    <div class="hero-value-row">
+      <strong class="hero-net-worth mono" data-sensitive="currency">{fmtMoney(totalPaise)}</strong>
       {#if gainPct !== null}
-        <strong
-          class="kpi-big tnum"
-          class:gain-text={gainPaise >= 0}
-          class:loss-text={gainPaise < 0}
+        <span
+          class="gain-pill mono"
+          class:gain-neg={gainPaise < 0}
           data-sensitive="currency"
         >
-          {gainPaise >= 0 ? '+' : ''}{fmtMoney(gainPaise)}
-          <span class="kpi-pct">({gainPaise >= 0 ? '+' : ''}{gainPct}%)</span>
+          {gainPaise >= 0 ? '+' : ''}{fmtMoney(gainPaise)} · {gainPaise >= 0 ? '+' : ''}{gainPct}%
+        </span>
+      {/if}
+    </div>
+
+    <div class="bars-wrap">
+      <div class="bar-row">
+        <div class="bar-label">
+          <span class="bar-title">Invested Capital</span>
+          <strong class="mono" data-sensitive="currency">
+            {hasRealCost ? fmtMoney(investedPaise) : '—'}
+          </strong>
+        </div>
+        <div class="bar-track">
+          <div class="bar-fill fill-invested" style="width: {investedBarPct}%"></div>
+        </div>
+      </div>
+
+      <div class="bar-row">
+        <div class="bar-label">
+          <span class="bar-title">Current Value</span>
+          <strong
+            class="mono"
+            class:gain-text={gainPaise >= 0}
+            class:loss-text={gainPaise < 0}
+            data-sensitive="currency"
+          >
+            {fmtMoney(totalPaise)}
+          </strong>
+        </div>
+        <div class="bar-track">
+          <div
+            class="bar-fill"
+            class:fill-current-pos={gainPaise >= 0}
+            class:fill-current-neg={gainPaise < 0}
+            style="width: {currentBarPct}%"
+          ></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="secondary-stats">
+      <div class="stat-cell">
+        <span class="stat-label">Invested</span>
+        <strong class="stat-val mono" data-sensitive="currency">
+          {hasRealCost ? fmtMoney(investedPaise) : '—'}
         </strong>
-      {:else}
-        <strong class="kpi-big muted">—</strong>
-      {/if}
-    </div>
-    <div class="kpi-box kpi-violet anim-rise anim-delay-3">
-      <span class="kpi-label">XIRR (Annualized)</span>
-      <strong
-        class="kpi-big tnum"
-        class:gain-text={xirrBps !== null && xirrBps !== undefined && xirrBps >= 0}
-        class:loss-text={xirrBps !== null && xirrBps !== undefined && xirrBps < 0}
-      >
-        {xirrText}
-      </strong>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">Sec 112A Left</span>
+        <strong class="stat-val mono val-cyan" data-sensitive="currency">
+          {sec112aRemainingPaise !== null ? fmtMoney(sec112aRemainingPaise) : '—'}
+        </strong>
+      </div>
+      <div class="stat-cell">
+        <span class="stat-label">Active SIP</span>
+        <strong class="stat-val mono" data-sensitive="currency">
+          {activeSipPaise > 0 ? `${fmtMoney(activeSipPaise)}/mo` : '—'}
+        </strong>
+      </div>
     </div>
   </div>
 
-  <div class="charts-grid">
-    <!-- Honest Cost vs Current Bar Comparison (no fabricated history) -->
-    <div class="chart-card">
-      <div class="chart-head">
-        <div>
-          <h4>Capital vs. Current Value</h4>
-          <p class="chart-sub">Computed strictly from open FIFO tax lots &amp; latest NAVs</p>
-        </div>
-        {#if gainPct !== null}
-          <span class="gain-pill" class:gain-neg={gainPaise < 0}>
-            {gainPaise >= 0 ? '+' : ''}{gainPct}%
-          </span>
+  <!-- Right: Interactive Bucket Allocation Donut -->
+  <div class="bento-card donut-card anim-rise anim-delay-1">
+    <div class="donut-head">
+      <div>
+        <h3>Bucket Allocation</h3>
+        <p class="donut-sub">Hover a slice or row to inspect drift vs. target</p>
+      </div>
+    </div>
+
+    <div class="donut-layout">
+      <svg viewBox="0 0 240 240" class="donut-svg" role="img" aria-label="Bucket allocation ring chart">
+        <circle
+          cx="120"
+          cy="120"
+          r={RADIUS}
+          fill="none"
+          stroke="color-mix(in oklch, var(--ink-primary) 7%, transparent)"
+          stroke-width="24"
+        />
+        {#each donutSegments as seg (seg.id)}
+          {@const active = hoveredBucketId === seg.id}
+          {@const dimmed = hoveredBucketId !== null && !active}
+          <circle
+            cx="120"
+            cy="120"
+            r={RADIUS}
+            fill="none"
+            stroke={seg.color}
+            stroke-width={active ? 28 : 24}
+            stroke-dasharray={seg.dasharray}
+            stroke-dashoffset={seg.dashoffset}
+            transform="rotate(-90 120 120)"
+            class="donut-arc"
+            style="opacity: {dimmed ? 0.32 : 1}; cursor: pointer;"
+            role="presentation"
+            onpointerenter={() => (hoveredBucketId = seg.id)}
+            onpointerleave={() => (hoveredBucketId = null)}
+          />
+        {/each}
+        {#if hoveredSeg}
+          <text x="120" y="103" text-anchor="middle" class="donut-center-name">
+            {hoveredSeg.name.length > 16 ? hoveredSeg.name.slice(0, 15) + '…' : hoveredSeg.name}
+          </text>
+          <text x="120" y="129" text-anchor="middle" class="donut-center-pct mono">
+            {hoveredSeg.pct}%
+          </text>
+          <text
+            x="120"
+            y="150"
+            text-anchor="middle"
+            class="donut-center-delta mono"
+            style="fill: {hoveredSeg.deltaBps > 0 ? 'var(--state-warn)' : 'var(--state-ok)'}"
+          >
+            {hoveredSeg.deltaBps > 0 ? '+' : ''}{(hoveredSeg.deltaBps / 100).toFixed(1)}% vs target
+          </text>
+        {:else}
+          <text x="120" y="112" text-anchor="middle" class="donut-center-name">Active Buckets</text>
+          <text x="120" y="142" text-anchor="middle" class="donut-center-pct mono">{rows.length}</text>
         {/if}
-      </div>
+      </svg>
 
-      <div class="bars-wrap">
-        <div class="bar-row">
-          <div class="bar-label">
-            <span>Invested</span>
-            <strong>{hasRealCost ? fmtMoney(investedPaise) : '—'}</strong>
-          </div>
-          <div class="bar-track">
-            <div class="bar-fill fill-invested" style="width: {investedBarPct}%"></div>
-          </div>
-        </div>
-
-        <div class="bar-row">
-          <div class="bar-label">
-            <span>Current</span>
-            <strong class:gain-text={gainPaise >= 0} class:loss-text={gainPaise < 0}>
-              {fmtMoney(totalPaise)}
-            </strong>
-          </div>
-          <div class="bar-track">
-            <div
-              class="bar-fill"
-              class:fill-current-pos={gainPaise >= 0}
-              class:fill-current-neg={gainPaise < 0}
-              style="width: {currentBarPct}%"
-            ></div>
-          </div>
-        </div>
-      </div>
-
-      {#if xirrBps !== null && xirrBps !== undefined}
-        <p class="chart-sub">
-          Time-weighted cashflow XIRR (buys, sells, dividends &amp; current value):
-          <strong class:gain-text={xirrBps >= 0} class:loss-text={xirrBps < 0}>{xirrText}</strong>
-        </p>
-      {/if}
-    </div>
-
-    <!-- Real Bucket Allocation Donut Chart -->
-    <div class="chart-card">
-      <div class="chart-head">
-        <div>
-          <h4>Bucket Allocation</h4>
-          <p class="chart-sub">Actual weight vs. target (delta in % pts)</p>
-        </div>
-      </div>
-      <div class="donut-layout">
-        <svg viewBox="0 0 110 110" class="donut-svg" role="img" aria-label="Bucket allocation ring chart">
-          <circle cx="55" cy="55" r="40" fill="none" stroke="color-mix(in oklch, var(--ink-primary) 8%, transparent)" stroke-width="14" />
-          {#each donutSegments as seg (seg.id)}
-            {@const active = hoveredBucketId === seg.id}
-            {@const dimmed = hoveredBucketId !== null && !active}
-            <circle
-              cx="55"
-              cy="55"
-              r="40"
-              fill="none"
-              stroke={seg.color}
-              stroke-width={active ? 17 : 14}
-              stroke-dasharray={seg.dasharray}
-              stroke-dashoffset={seg.dashoffset}
-              transform="rotate(-90 55 55)"
-              class="donut-arc"
-              style="opacity: {dimmed ? 0.35 : 1}; cursor: pointer;"
-              role="presentation"
-              onpointerenter={() => (hoveredBucketId = seg.id)}
-              onpointerleave={() => (hoveredBucketId = null)}
-            />
-          {/each}
-          {#if hoveredSeg}
-            <text x="55" y="51" text-anchor="middle" class="donut-center-label">
-              {hoveredSeg.pct}% / {hoveredSeg.targetPct}%
-            </text>
-            <text
-              x="55"
-              y="66"
-              text-anchor="middle"
-              class="donut-center-count tnum"
-              style="fill: {hoveredSeg.deltaBps > 0 ? 'var(--state-warn)' : 'var(--state-ok)'}"
-            >
-              {hoveredSeg.deltaBps > 0 ? '+' : ''}{(hoveredSeg.deltaBps / 100).toFixed(1)}%
-            </text>
-          {:else}
-            <text x="55" y="52" text-anchor="middle" class="donut-center-label">Buckets</text>
-            <text x="55" y="66" text-anchor="middle" class="donut-center-count tnum">{rows.length}</text>
-          {/if}
-        </svg>
-        <ul class="donut-legend tnum">
-          {#each donutSegments as seg (seg.id)}
-            <li
-              class:leg-active={hoveredBucketId === seg.id}
-              onpointerenter={() => (hoveredBucketId = seg.id)}
-              onpointerleave={() => (hoveredBucketId = null)}
-            >
-              <i class="swatch" style="background: {seg.color}"></i>
-              <span class="leg-name">{seg.name}</span>
-              <span class="leg-pct">
-                <strong>{seg.pct}%</strong>
-                <span class="leg-target">({seg.targetPct}%)</span>
-              </span>
-            </li>
-          {/each}
-        </ul>
-      </div>
+      <ul class="donut-legend tnum">
+        {#each donutSegments as seg (seg.id)}
+          <li
+            class:leg-active={hoveredBucketId === seg.id}
+            onpointerenter={() => (hoveredBucketId = seg.id)}
+            onpointerleave={() => (hoveredBucketId = null)}
+          >
+            <i class="swatch" style="background: {seg.color}"></i>
+            <span class="leg-name">{seg.name}</span>
+            <span class="leg-pct mono">
+              <strong>{seg.pct}%</strong>
+              <span class="leg-target">/{seg.targetPct}%</span>
+            </span>
+          </li>
+        {/each}
+      </ul>
     </div>
   </div>
-</div>
+</section>
 
 <style>
-  .charts-stack {
-    display: flex;
-    flex-direction: column;
-    gap: 0.85rem;
-  }
-  .kpi-strip {
+  .hero-bento {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 0.75rem;
+    grid-template-columns: minmax(0, 1.18fr) minmax(420px, 1fr);
+    gap: 1.25rem;
+    align-items: stretch;
   }
-  .kpi-box {
-    padding: 0.9rem 1rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
+
+  .bento-card {
     background: var(--bg-surface);
     border: 1px solid var(--border-hair);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-card);
-    transition: border-color var(--dur-micro) ease;
-  }
-  .donut-arc {
-    transition: stroke-width var(--dur-short) var(--ease-snappy), opacity var(--dur-short) ease;
-  }
-  .donut-legend li {
-    border-radius: var(--radius-xs);
-    padding: 0.15rem 0.3rem;
-    transition: background-color var(--dur-micro) ease;
-  }
-  .donut-legend li.leg-active {
-    background: color-mix(in oklch, var(--ink-primary) 6%, transparent);
-  }
-  .kpi-box:hover {
-    border-color: var(--border-strong);
-  }
-  .kpi-emerald {
-    border-left: 3px solid var(--state-ok);
-  }
-  .kpi-cyan {
-    border-left: 3px solid var(--state-action);
-  }
-  .kpi-rose {
-    border-left: 3px solid var(--state-danger);
-  }
-  .kpi-violet {
-    border-left: 3px solid var(--bucket-satellite);
-  }
-  .kpi-big {
-    font-family: var(--font-mono);
-    font-size: 1.18rem;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    color: var(--ink-primary);
-  }
-  .kpi-pct {
-    font-size: 0.8rem;
-    font-weight: 600;
-    margin-left: 0.25rem;
-  }
-  .charts-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-    gap: 1rem;
-  }
-  .chart-card {
-    background: var(--bg-surface);
-    border: 1px solid var(--border-hair);
-    border-radius: var(--radius-md);
-    padding: 1.05rem;
+    border-radius: var(--radius-lg);
+    padding: 1.35rem 1.5rem;
+    box-shadow: var(--edge-highlight);
     display: flex;
     flex-direction: column;
-    gap: 0.75rem;
+    gap: 1.1rem;
+    min-width: 0;
   }
-  .chart-head {
+
+  .pulse-eyebrow {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 0.5rem;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 0.84rem;
+    font-weight: 500;
+    color: var(--ink-muted);
+    letter-spacing: 0.01em;
   }
-  .chart-head h4 {
-    margin: 0;
-    font-size: 0.95rem;
+
+  .xirr-badge {
+    padding: 0.22rem 0.6rem;
+    border-radius: var(--radius-pill);
+    font-family: var(--font-mono);
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: color-mix(in oklch, var(--bucket-satellite) 18%, transparent);
+    color: var(--bucket-satellite);
+  }
+
+  .xirr-badge.is-neg {
+    background: var(--state-danger-soft);
+    color: var(--state-danger);
+  }
+
+  .hero-value-row {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .hero-net-worth {
+    font-size: clamp(2.1rem, 2.8vw, 2.75rem);
+    font-weight: 650;
+    letter-spacing: -0.03em;
+    line-height: 1.05;
     color: var(--ink-primary);
   }
-  .chart-sub {
-    margin: 0.15rem 0 0;
-    font-size: 0.78rem;
-    color: var(--ink-muted);
-  }
+
   .gain-pill {
-    padding: 0.2rem 0.55rem;
-    border-radius: var(--radius-xs);
-    font-size: 0.74rem;
+    padding: 0.26rem 0.65rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.82rem;
     font-weight: 600;
-    font-family: var(--font-mono);
     background: var(--state-ok-soft);
     color: var(--state-ok);
   }
+
   .gain-neg {
     background: var(--state-danger-soft);
     color: var(--state-danger);
   }
-  .kpi-label {
-    display: block;
-    font-size: 0.74rem;
-    color: var(--ink-muted);
-  }
-  .muted {
-    color: var(--ink-secondary);
-  }
-  .gain-text {
-    color: #73dac6;
-  }
-  .loss-text {
-    color: #f7768e;
-  }
+
   .bars-wrap {
     display: flex;
     flex-direction: column;
-    gap: 0.65rem;
-    margin-top: 0.25rem;
+    gap: 0.7rem;
   }
+
   .bar-row {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.28rem;
   }
+
   .bar-label {
     display: flex;
     justify-content: space-between;
-    font-size: 0.82rem;
-    font-variant-numeric: tabular-nums;
+    font-size: 0.86rem;
+    color: var(--ink-secondary);
   }
+
+  .bar-title {
+    color: var(--ink-muted);
+  }
+
   .bar-track {
-    height: 0.8rem;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
+    height: 0.62rem;
+    border-radius: var(--radius-pill);
+    background: color-mix(in oklch, var(--ink-primary) 8%, transparent);
     overflow: hidden;
   }
+
   .bar-fill {
     height: 100%;
-    border-radius: 999px;
+    border-radius: var(--radius-pill);
+    transition: width var(--dur-long) var(--ease-snappy);
   }
+
   .fill-invested {
-    background: #7dcfff;
-    opacity: 0.8;
+    background: var(--bucket-core);
+    opacity: 0.78;
   }
+
   .fill-current-pos {
-    background: #73dac6;
+    background: var(--state-ok);
   }
+
   .fill-current-neg {
-    background: #f7768e;
+    background: var(--state-danger);
   }
-  .swatch {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    margin-right: 0.35rem;
+
+  .gain-text {
+    color: var(--state-ok);
   }
+
+  .loss-text {
+    color: var(--state-danger);
+  }
+
+  .val-cyan {
+    color: var(--state-action);
+  }
+
+  .secondary-stats {
+    margin-top: auto;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--border-hair);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+
+  .stat-cell {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    min-width: 0;
+  }
+
+  .stat-label {
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+  }
+
+  .stat-val {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--ink-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .donut-head h3 {
+    margin: 0;
+    font-size: 1.05rem;
+    color: var(--ink-primary);
+  }
+
+  .donut-sub {
+    margin: 0.15rem 0 0;
+    font-size: 0.8rem;
+    color: var(--ink-muted);
+  }
+
   .donut-layout {
     display: flex;
     align-items: center;
-    gap: 1rem;
-    flex-wrap: wrap;
+    gap: 1.1rem;
+    flex: 1;
+    flex-wrap: nowrap;
+    justify-content: center;
   }
+
   .donut-svg {
-    width: 112px;
-    height: 112px;
+    width: clamp(176px, 14vw, 236px);
+    height: clamp(176px, 14vw, 236px);
     flex-shrink: 0;
   }
-  .donut-center-label {
-    fill: rgba(255, 255, 255, 0.6);
-    font-size: 10px;
+
+  .donut-arc {
+    transition: stroke-width var(--dur-short) var(--ease-snappy), opacity var(--dur-short) ease;
   }
-  .donut-center-count {
-    fill: #ffffff;
-    font-size: 16px;
+
+  .donut-center-name {
+    fill: var(--ink-muted);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .donut-center-pct {
+    fill: var(--ink-primary);
+    font-size: 26px;
     font-weight: 700;
   }
+
+  .donut-center-delta {
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
   .donut-legend {
     list-style: none;
     margin: 0;
     padding: 0;
     flex: 1;
+    min-width: 170px;
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
-    font-size: 0.82rem;
+    gap: 0.45rem;
+    font-size: 0.86rem;
   }
+
   .donut-legend li {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 0.5rem;
+    border-radius: var(--radius-xs);
+    padding: 0.3rem 0.45rem;
+    transition: background-color var(--dur-micro) ease;
+    cursor: default;
   }
+
+  .donut-legend li.leg-active {
+    background: color-mix(in oklch, var(--ink-primary) 7%, transparent);
+  }
+
+  .swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+
   .leg-name {
     flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-secondary);
   }
+
+  .leg-pct {
+    color: var(--ink-primary);
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+
   .leg-target {
-    opacity: 0.65;
-    font-size: 0.75rem;
-    margin-left: 0.2rem;
+    color: var(--ink-muted);
+    font-size: 0.78rem;
+  }
+
+  @media (max-width: 1080px) {
+    .hero-bento {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .donut-layout {
+      flex-wrap: wrap;
+    }
   }
 </style>
