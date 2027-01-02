@@ -57,7 +57,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build-tauri:
-    needs: [ci, extract-notes]
+    needs: [verify-tag, ci, extract-notes]
     if: always() && needs.ci.result == 'success' && (github.ref_type != 'tag' || needs.verify-tag.result == 'success')
     permissions:
       contents: write
