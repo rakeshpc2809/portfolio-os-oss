@@ -5,8 +5,8 @@ Portfolio OS is a local-first, single-user personal portfolio rebalancer and Ind
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                             web/ (Svelte 5)                             │
-│   4-Tab Workspace: Overview · Buckets · Import · Tax Lots · Zen Blur    │
-│                 Dual Bridge: web/src/lib/desktop-api.ts                 │
+│   5-Tab Workspace: Overview · Tax Lots · Projections · Buckets · Import  │
+│        Zen Blur · Light/Dark Mode · web/src/lib/desktop-api.ts           │
 └───────────────────┬──────────────────────────────────┬──────────────────┘
                     │ Tauri v2 IPC (in-process)        │ Optional HTTP (127.0.0.1)
                     ▼                                  ▼
@@ -55,10 +55,10 @@ Native cross-platform desktop shell (Linux `.AppImage`/`.deb`, macOS `.dmg`/`.ap
 
 ### `web/`
 Svelte 5 + TypeScript + Vite UI:
-- Modular 4-tab workspace (`Overview`, `Buckets`, `Import`, `Tax Lots`).
+- Modular 5-tab workspace (`Overview`, `Tax Lots`, `Projections`, `Buckets`, `Import`).
 - Dual-mode bridge (`web/src/lib/desktop-api.ts`) transparently routing between Tauri IPC and the optional HTTP server.
 - Offline-first: zero external font CDN requests; service worker registration gated off inside Tauri desktop builds.
-- **Zen Blur** privacy mask (`••••••••`, currency-agnostic) across all numeric readouts.
+- **Light & Dark themes** (`data-theme`) and **Zen Blur** privacy mask (`••••••••`, currency-agnostic) across all numeric readouts.
 
 ## Security & Privacy Model
 - Zero telemetry, zero analytics, zero cloud accounts.

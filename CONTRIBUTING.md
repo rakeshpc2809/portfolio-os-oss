@@ -5,10 +5,16 @@ Thanks for your interest in contributing! Portfolio OS is a local-first personal
 ## Getting Started
 
 1. **Fork and clone** the repository.
-2. **Run the checks relevant to your change:**
-   - Rust core (`core-rs/`): `cargo test --workspace`
-   - Tauri desktop shell (`src-tauri/`): `cargo check`
-   - Web UI (`web/`): `npm ci && npm run build`
+2. **Run the full check suite before opening a PR:**
+   ```bash
+   just check
+   ```
+   Or run each layer individually:
+   - Repo guard & version parity: `./scripts/repo_guard.sh && ./scripts/check_versions.sh`
+   - Rust core (`core-rs/`): `cargo fmt --all -- --check && cargo test --locked && cargo clippy --all-targets --locked -- -D warnings`
+   - Tauri desktop shell (`src-tauri/`): `cargo check -p portfolio-os-desktop --locked && cargo clippy -p portfolio-os-desktop --all-targets --locked -- -D warnings`
+   - Web UI (`web/`): `npm ci --ignore-scripts && npm run check && npm test && npm run build`
+   - Third-party notices: `node scripts/generate_notices.mjs` (re-run whenever Rust or npm dependencies change)
 
 ## Guidelines
 

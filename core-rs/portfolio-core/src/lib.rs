@@ -267,6 +267,14 @@ impl PortfolioCore {
         self.db.clear_all_transactions().map_err(|e| e.to_string())
     }
 
+    pub fn export_backup_bytes(&self) -> Result<Vec<u8>, String> {
+        self.db.export_backup_bytes()
+    }
+
+    pub fn restore_from_bytes(&self, bytes: &[u8]) -> Result<usize, String> {
+        self.db.restore_from_bytes(bytes)
+    }
+
     pub fn commit_parsed_transactions(
         &self,
         rows: &[csv_import::ParsedTx],
@@ -390,11 +398,44 @@ mod tests {
             isin: "INF000000001".to_string(),
             name: "Test Fund".to_string(),
             weight_bps: 10_000,
+            band_lower_bps: 0,
+            band_upper_bps: 0,
             tax_category: TaxCategory::EquityDomestic,
             exit_load_days: 365,
         };
         policy.buckets[0].schemes.push(scheme.clone());
         policy.buckets[1].schemes.push(scheme);
+        assert!(policy.validate().is_err());
+    }
+
+    #[test]
+    fn policy_validates_intra_bucket_fund_weights_and_bands() {
+        let mut policy = PolicyConfig::preset_simple_two_fund();
+        policy.buckets[0].schemes.push(SchemeRule {
+            isin: "INF000000001".to_string(),
+            name: "Fund A".to_string(),
+            weight_bps: 6_000,
+            band_lower_bps: 500,
+            band_upper_bps: 600,
+            tax_category: TaxCategory::EquityDomestic,
+            exit_load_days: 0,
+        });
+        policy.buckets[0].schemes.push(SchemeRule {
+            isin: "INF000000002".to_string(),
+            name: "Fund B".to_string(),
+            weight_bps: 4_000,
+            band_lower_bps: 400,
+            band_upper_bps: 400,
+            tax_category: TaxCategory::EquityDomestic,
+            exit_load_days: 365,
+        });
+        assert!(policy.validate().is_ok());
+
+        policy.buckets[0].schemes[1].weight_bps = 4_500;
+        assert!(policy.validate().is_err());
+
+        policy.buckets[0].schemes[1].weight_bps = 4_000;
+        policy.buckets[0].schemes[1].band_upper_bps = 10_500;
         assert!(policy.validate().is_err());
     }
 
@@ -522,6 +563,8 @@ folio,isin,date,type,units,amount
             isin: "INF879O01027".to_string(),
             name: "Parag Parikh Flexi Cap".to_string(),
             weight_bps: 10_000,
+            band_lower_bps: 0,
+            band_upper_bps: 0,
             tax_category: TaxCategory::EquityDomestic,
             exit_load_days: 730,
         });
@@ -715,6 +758,8 @@ Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;
             isin: "INFDEBT00001".into(),
             name: "Debt Fund".into(),
             weight_bps: 10_000,
+            band_lower_bps: 0,
+            band_upper_bps: 0,
             tax_category: TaxCategory::Debt50Aa,
             exit_load_days: 0,
         });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { fmtPct } from '../../formatters';
-  import type { BucketConfig, BucketRole, PolicyConfig } from '../../desktop-api';
+  import type { BucketConfig, BucketRole, OpenTaxLot, PolicyConfig } from '../../desktop-api';
 
   const PALETTE = [
     'var(--bucket-core)',
@@ -22,6 +22,7 @@
 
   interface Props {
     policy: PolicyConfig;
+    openLots?: OpenTaxLot[];
     discoveredUnmappedIsins: Array<{ isin: string; name: string }>;
     onSavePolicy: (nextPolicy: PolicyConfig) => Promise<void> | void;
     onValidationError: (msg: string) => void;
@@ -29,6 +30,7 @@
 
   let {
     policy,
+    openLots = [],
     discoveredUnmappedIsins,
     onSavePolicy,
     onValidationError
@@ -61,6 +63,8 @@
   let newSchemeBucketId = $state('');
   let newSchemeTaxCategory = $state('EQUITY_DOMESTIC');
   let newSchemeExitLoadDays = $state(0);
+  let newSchemeWeightPct = $state(0);
+  let newSchemeBandPct = $state(5);
 
   // Sync draft when saved policy updates from parent (only if user has no unsaved edits or policy JSON changed).
   $effect(() => {
@@ -79,12 +83,62 @@
     }
   });
 
+  const valueByIsin = $derived.by(() => {
+    const map = new Map<string, number>();
+    for (const lot of openLots) {
+      const val = lot.current_value_paise ?? lot.cost_basis_paise;
+      map.set(lot.isin, (map.get(lot.isin) ?? 0) + val);
+    }
+    return map;
+  });
+
   const activeTargetSumBps = $derived(
     draft.buckets
       .filter((b) => b.role === 'ACTIVE')
       .reduce((acc, b) => acc + Number(b.target_bps || 0), 0)
   );
+  const hasInvalidSchemeWeights = $derived(
+    draft.buckets.some((b) => schemeWeightSumBps(b) > 10000)
+  );
   const isDirty = $derived(JSON.stringify(draft) !== lastSavedJson);
+
+  function schemeWeightSumBps(bucket: BucketConfig): number {
+    return bucket.schemes.reduce((acc, s) => acc + Number(s.weight_bps || 0), 0);
+  }
+
+  function bucketValuePaise(bucket: BucketConfig): number {
+    return bucket.schemes.reduce((acc, s) => acc + (valueByIsin.get(s.isin) ?? 0), 0);
+  }
+
+  function getSchemeBandStatus(
+    bucket: BucketConfig,
+    scheme: BucketConfig['schemes'][number]
+  ): { currentBps: number; minBps: number; maxBps: number; label: string; tone: 'ok' | 'warn' | 'danger' } | null {
+    const targetBps = Number(scheme.weight_bps || 0);
+    const total = bucketValuePaise(bucket);
+    if (total <= 0 || targetBps <= 0) return null;
+    const val = valueByIsin.get(scheme.isin) ?? 0;
+    const currentBps = Math.round((val * 10000) / total);
+    const lower = Number(scheme.band_lower_bps || 0);
+    const upper = Number(scheme.band_upper_bps || 0);
+    const minBps = Math.max(0, targetBps - lower);
+    const maxBps = Math.min(10000, targetBps + upper);
+    if (currentBps < minBps) return { currentBps, minBps, maxBps, label: 'UNDERWEIGHT', tone: 'warn' };
+    if (currentBps > maxBps) return { currentBps, minBps, maxBps, label: 'OVERWEIGHT', tone: 'danger' };
+    return { currentBps, minBps, maxBps, label: 'IN BAND', tone: 'ok' };
+  }
+
+  function splitWeightsEqually(bucketId: string) {
+    const target = draft.buckets.find((b) => b.id === bucketId);
+    if (!target || target.schemes.length === 0) return;
+    const n = target.schemes.length;
+    const base = Math.floor(10000 / n);
+    const rem = 10000 - base * n;
+    target.schemes = target.schemes.map((s, idx) => ({
+      ...s,
+      weight_bps: idx === 0 ? base + rem : base
+    }));
+  }
 
   function addBucket() {
     const idx = draft.buckets.length + 1;
@@ -111,7 +165,9 @@
     name: string,
     bucketId: string,
     taxCategory = 'EQUITY_DOMESTIC',
-    exitLoadDays = 0
+    exitLoadDays = 0,
+    weightBps = 0,
+    bandBps = 500
   ) {
     const cleanIsin = isin.trim().toUpperCase();
     if (!cleanIsin || !bucketId) return;
@@ -125,7 +181,9 @@
       {
         isin: cleanIsin,
         name: name.trim() || cleanIsin,
-        weight_bps: 0,
+        weight_bps: Math.max(0, Math.min(10000, Math.round(weightBps))),
+        band_lower_bps: Math.max(0, Math.min(10000, Math.round(bandBps))),
+        band_upper_bps: Math.max(0, Math.min(10000, Math.round(bandBps))),
         tax_category: taxCategory,
         exit_load_days: Math.max(0, Number(exitLoadDays) || 0)
       }
@@ -147,11 +205,15 @@
       newSchemeName,
       newSchemeBucketId,
       newSchemeTaxCategory,
-      newSchemeExitLoadDays
+      newSchemeExitLoadDays,
+      Math.round((Number(newSchemeWeightPct) || 0) * 100),
+      Math.round((Number(newSchemeBandPct) || 0) * 100)
     );
     newSchemeIsin = '';
     newSchemeName = '';
     newSchemeExitLoadDays = 0;
+    newSchemeWeightPct = 0;
+    newSchemeBandPct = 5;
   }
 
   function revertDraft() {
@@ -183,7 +245,7 @@
         {/if}
       </div>
       <p class="subtitle">
-        Add, rename, or remove buckets and assign their target allocations. Changes apply only when you click Save Policy.
+        Configure bucket targets, intra-bucket fund allocations, and tolerance bands. Changes apply when you click Save Policy.
       </p>
     </div>
     <button type="button" class="btn-secondary" onclick={addBucket}>+ Add Bucket</button>
@@ -191,6 +253,7 @@
 
   <div class="bucket-editor">
     {#each draft.buckets as bucket (bucket.id)}
+      {@const fundSum = schemeWeightSumBps(bucket)}
       <div class="bucket-block" style="border-left: 3px solid {bucket.color || 'var(--bucket-core)'};">
         <div class="editor-row">
           <span class="role-dot role-{bucket.role.toLowerCase()}" title={bucket.role}></span>
@@ -255,33 +318,121 @@
         </div>
 
         {#if bucket.schemes.length > 0}
+          <div class="fund-alloc-head">
+            <span class="fund-alloc-label">
+              Intra-bucket fund weights:
+              <strong
+                class="mono"
+                class:sum-bad={fundSum > 10000}
+                class:sum-ok={fundSum === 10000}
+              >
+                {fmtPct(fundSum)}
+              </strong>
+              {#if fundSum === 0}
+                <span class="hint-muted">(optional — 0% disables per-fund bands)</span>
+              {:else if fundSum > 10000}
+                <span class="sum-bad">(exceeds 100%)</span>
+              {:else if fundSum < 10000}
+                <span class="hint-muted">({fmtPct(10000 - fundSum)} unassigned)</span>
+              {/if}
+            </span>
+            <button
+              type="button"
+              class="btn-link"
+              onclick={() => splitWeightsEqually(bucket.id)}
+            >
+              Split equally
+            </button>
+          </div>
           <ul class="scheme-list">
             {#each bucket.schemes as scheme (scheme.isin)}
-              <li>
-                <span class="mono">{scheme.isin}</span>
-                <span class="scheme-name">{scheme.name}</span>
-                <select aria-label="Tax category" bind:value={scheme.tax_category}>
-                  {#each TAX_CATEGORIES as cat}
-                    <option value={cat.value}>{cat.label}</option>
-                  {/each}
-                </select>
-                <label class="inline-field">
-                  Exit load (d)
-                  <input
-                    type="number"
-                    min="0"
-                    max="1825"
-                    bind:value={scheme.exit_load_days}
-                    style="width:4.5rem;"
-                  />
-                </label>
-                <button
-                  type="button"
-                  class="btn-link"
-                  onclick={() => removeScheme(bucket.id, scheme.isin)}
-                >
-                  Remove
-                </button>
+              {@const bandStatus = getSchemeBandStatus(bucket, scheme)}
+              <li class="scheme-row-rich">
+                <div class="scheme-main">
+                  <span class="mono">{scheme.isin}</span>
+                  <span class="scheme-name">{scheme.name}</span>
+                  {#if bandStatus}
+                    <span class="fund-pill tone-{bandStatus.tone}">
+                      {fmtPct(bandStatus.currentBps)} · {bandStatus.label}
+                    </span>
+                  {/if}
+                </div>
+                <div class="scheme-controls">
+                  <label class="inline-field">
+                    Weight %
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.5"
+                      value={(scheme.weight_bps ?? 0) / 100}
+                      oninput={(e) => {
+                        const raw = Number((e.currentTarget as HTMLInputElement).value);
+                        if (Number.isFinite(raw)) {
+                          scheme.weight_bps = Math.max(0, Math.min(10000, Math.round(raw * 100)));
+                        }
+                      }}
+                      style="width:4.6rem;"
+                    />
+                  </label>
+                  <label class="inline-field">
+                    Band ±%
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      value={(scheme.band_lower_bps ?? 0) / 100}
+                      oninput={(e) => {
+                        const raw = Number((e.currentTarget as HTMLInputElement).value);
+                        if (Number.isFinite(raw)) {
+                          const bps = Math.max(0, Math.min(10000, Math.round(raw * 100)));
+                          scheme.band_lower_bps = bps;
+                          scheme.band_upper_bps = bps;
+                        }
+                      }}
+                      style="width:4.4rem;"
+                    />
+                  </label>
+                  <select aria-label="Tax category" bind:value={scheme.tax_category}>
+                    {#each TAX_CATEGORIES as cat}
+                      <option value={cat.value}>{cat.label}</option>
+                    {/each}
+                  </select>
+                  <label class="inline-field">
+                    Exit load (d)
+                    <input
+                      type="number"
+                      min="0"
+                      max="1825"
+                      bind:value={scheme.exit_load_days}
+                      style="width:4.2rem;"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    class="btn-link"
+                    onclick={() => removeScheme(bucket.id, scheme.isin)}
+                  >
+                    Remove
+                  </button>
+                </div>
+                {#if bandStatus}
+                  <div class="fund-band-track" aria-label={`Target band ${fmtPct(bandStatus.minBps)} to ${fmtPct(bandStatus.maxBps)}`}>
+                    <div
+                      class="fund-band-corridor"
+                      style="left:{bandStatus.minBps / 100}%; width:{Math.max(1, (bandStatus.maxBps - bandStatus.minBps) / 100)}%;"
+                    ></div>
+                    <div
+                      class="fund-band-target"
+                      style="left:{(scheme.weight_bps ?? 0) / 100}%;"
+                    ></div>
+                    <div
+                      class="fund-band-actual tone-{bandStatus.tone}"
+                      style="left:{Math.min(100, Math.max(0, bandStatus.currentBps / 100))}%;"
+                    ></div>
+                  </div>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -291,8 +442,11 @@
   </div>
 
   <div class="save-bar">
-    <span class:sum-bad={activeTargetSumBps !== 10000}>
+    <span class:sum-bad={activeTargetSumBps !== 10000 || hasInvalidSchemeWeights}>
       Active target sum: <strong class="mono">{fmtPct(activeTargetSumBps)}</strong> (must be 100.0%)
+      {#if hasInvalidSchemeWeights}
+        · A bucket's fund weights exceed 100.0%
+      {/if}
     </span>
     <div class="save-actions">
       <label class="inline-field">
@@ -318,7 +472,7 @@
       <button
         type="button"
         class="btn-primary"
-        disabled={activeTargetSumBps !== 10000}
+        disabled={activeTargetSumBps !== 10000 || hasInvalidSchemeWeights}
         onclick={() => void saveDraft()}
       >
         Save Policy
@@ -379,6 +533,30 @@
         <option value={b.id}>{b.name}</option>
       {/each}
     </select>
+    <label class="inline-field">
+      Wt %
+      <input
+        type="number"
+        min="0"
+        max="100"
+        step="0.5"
+        bind:value={newSchemeWeightPct}
+        style="width:4.4rem;"
+        aria-label="Intra-bucket weight percent"
+      />
+    </label>
+    <label class="inline-field">
+      Band ±%
+      <input
+        type="number"
+        min="0"
+        max="50"
+        step="0.5"
+        bind:value={newSchemeBandPct}
+        style="width:4.2rem;"
+        aria-label="Intra-bucket drift band percent"
+      />
+    </label>
     <select bind:value={newSchemeTaxCategory} aria-label="Tax category">
       {#each TAX_CATEGORIES as cat}
         <option value={cat.value}>{cat.label}</option>
@@ -401,5 +579,115 @@
     align-items: center;
     gap: 0.65rem;
     flex-wrap: wrap;
+  }
+
+  .fund-alloc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.35rem 0.6rem 0.15rem;
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+  }
+
+  .hint-muted {
+    color: var(--ink-dim);
+    margin-left: 0.3rem;
+  }
+
+  .sum-ok {
+    color: var(--state-ok);
+  }
+
+  .scheme-row-rich {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 0.45rem;
+  }
+
+  .scheme-main {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+  }
+
+  .scheme-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+  }
+
+  .fund-pill {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.12rem 0.45rem;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-hair);
+  }
+
+  .fund-pill.tone-ok {
+    background: var(--state-ok-soft);
+    color: var(--state-ok);
+  }
+
+  .fund-pill.tone-warn {
+    background: var(--state-warn-soft);
+    color: var(--state-warn);
+  }
+
+  .fund-pill.tone-danger {
+    background: var(--state-danger-soft);
+    color: var(--state-danger);
+  }
+
+  .fund-band-track {
+    position: relative;
+    height: 6px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-void);
+    border: 1px solid var(--border-hair);
+    overflow: hidden;
+  }
+
+  .fund-band-corridor {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in oklch, var(--state-action) 26%, transparent);
+  }
+
+  .fund-band-target {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--ink-secondary);
+    transform: translateX(-1px);
+  }
+
+  .fund-band-actual {
+    position: absolute;
+    top: 50%;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+  }
+
+  .fund-band-actual.tone-ok {
+    background: var(--state-ok);
+  }
+
+  .fund-band-actual.tone-warn {
+    background: var(--state-warn);
+  }
+
+  .fund-band-actual.tone-danger {
+    background: var(--state-danger);
   }
 </style>

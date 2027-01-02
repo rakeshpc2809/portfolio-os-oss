@@ -119,6 +119,29 @@ fn clear_all_transactions(core: State<'_, PortfolioCore>) -> Result<usize, Strin
 }
 
 #[tauri::command(rename_all = "snake_case")]
+async fn export_ledger_backup(core: State<'_, PortfolioCore>) -> Result<Vec<u8>, String> {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.export_backup_bytes())
+        .await
+        .map_err(|e| format!("Backup worker failed: {e}"))?
+}
+
+#[tauri::command]
+async fn restore_ledger_backup(
+    core: State<'_, PortfolioCore>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<usize, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected raw SQLite backup bytes.".to_string());
+    };
+    let backup_bytes = bytes.clone();
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || core.restore_from_bytes(&backup_bytes))
+        .await
+        .map_err(|e| format!("Restore worker failed: {e}"))?
+}
+
+#[tauri::command(rename_all = "snake_case")]
 fn get_nav_cache_status(core: State<'_, PortfolioCore>) -> Result<NavCacheStatus, String> {
     core.get_nav_cache_status()
 }
@@ -251,6 +274,8 @@ pub fn run() {
             commit_csv_import,
             undo_import_batch,
             clear_all_transactions,
+            export_ledger_backup,
+            restore_ledger_backup,
             get_nav_cache_status,
             ingest_amfi_nav_txt,
             sync_amfi_navs,

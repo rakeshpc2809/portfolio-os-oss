@@ -290,8 +290,8 @@ pub fn build_trim_waterfall_for_buckets(
             && dampen_bps < i128::from(BPS_TOTAL)
         {
             let dampened = ((remaining as i128) * dampen_bps / i128::from(BPS_TOTAL)) as i64;
-            dampened_taxable = true;
             if dampened < policy.triggers.min_trade_paise {
+                dampened_taxable = true;
                 continue;
             }
             tier_budget = dampened;
@@ -470,6 +470,12 @@ pub fn build_trim_waterfall_for_buckets(
                     taxable_amount_paise: taxable_amount,
                     tax_drag_paise: tax_drag,
                 });
+                if tier == WaterfallTier::LtcgBeyondExemption
+                    && !urgent
+                    && dampen_bps < i128::from(BPS_TOTAL)
+                {
+                    dampened_taxable = true;
+                }
 
                 // Mutate remaining lot state in-place so partial sales are NEVER double-sold.
                 lot.current_value_paise -= take_val;
@@ -498,10 +504,10 @@ pub fn build_trim_waterfall_for_buckets(
     }
 
     let deferral_reason = if remaining > 0 {
-        if skipped_exit_load && !urgent {
-            Some("Deferred remaining trim to avoid AMC exit load on recent FIFO lots.".to_string())
-        } else if !allow_taxable {
+        if !allow_taxable {
             Some("Deferred remaining trim to stay within ₹0 tax budget.".to_string())
+        } else if skipped_exit_load && !urgent && !dampened_taxable {
+            Some("Deferred remaining trim to avoid AMC exit load on recent FIFO lots.".to_string())
         } else if dampened_taxable {
             Some(
                 "Deferred remaining taxable trim per taxable_trim_fraction_bps dampening."
@@ -900,6 +906,8 @@ mod tests {
                         isin: "INF_CORE_1".to_string(),
                         name: "Core Fund".to_string(),
                         weight_bps: 10_000,
+                        band_lower_bps: 0,
+                        band_upper_bps: 0,
                         tax_category: TaxCategory::EquityDomestic,
                         exit_load_days: 365,
                     }],
@@ -917,6 +925,8 @@ mod tests {
                         isin: "INF_GOLD_1".to_string(),
                         name: "Gold FoF".to_string(),
                         weight_bps: 10_000,
+                        band_lower_bps: 0,
+                        band_upper_bps: 0,
                         tax_category: TaxCategory::GoldSilverFof,
                         exit_load_days: 15,
                     }],
@@ -945,6 +955,8 @@ mod tests {
                         isin: "INF_LEG_1".to_string(),
                         name: "Old Legacy".to_string(),
                         weight_bps: 10_000,
+                        band_lower_bps: 0,
+                        band_upper_bps: 0,
                         tax_category: TaxCategory::EquityDomestic,
                         exit_load_days: 0,
                     }],
@@ -1217,6 +1229,8 @@ mod tests {
             isin: "INF000000001".to_string(),
             name: "Core Equity".to_string(),
             weight_bps: 10_000,
+            band_lower_bps: 0,
+            band_upper_bps: 0,
             tax_category: TaxCategory::EquityDomestic,
             exit_load_days: 0,
         });
@@ -1258,5 +1272,341 @@ mod tests {
         assert_eq!(wf.total_tax_drag_paise, 0);
         assert_eq!(wf.ltcg_exemption_consumed_paise, 0);
         assert!(wf.satisfied_amount_paise > 0);
+    }
+
+    fn base_summary(as_of_date: &str, open_lots: Vec<OpenTaxLot>) -> FifoTaxSummary {
+        FifoTaxSummary {
+            tax_jurisdiction: TaxJurisdiction::In,
+            as_of_date: as_of_date.to_string(),
+            open_lots,
+            realized_ltcg_paise: 0,
+            realized_non_112a_ltcg_paise: 0,
+            realized_stcg_paise: 0,
+            realized_dividend_paise: 0,
+            unmapped_isins: vec![],
+            missing_nav_isins: vec![],
+            reconciliation_errors: vec![],
+            net_stcg_paise: 0,
+            net_112a_ltcg_paise: 0,
+            net_non_112a_ltcg_paise: 0,
+            unabsorbed_stcl_paise: 0,
+            unabsorbed_ltcl_paise: 0,
+            exemption_limit_paise: 12_500_000,
+            exemption_used_paise: 0,
+            exemption_remaining_paise: 12_500_000,
+            total_invested_paise: 0,
+            total_current_value_paise: 0,
+            xirr_bps: None,
+        }
+    }
+
+    #[test]
+    fn tax_drag_pre_and_post_finance_act_2024_and_custom_slab() {
+        // Zero and negative gains always yield 0 tax drag
+        assert_eq!(
+            compute_tax_drag_paise(0, true, TaxCategory::EquityDomestic),
+            0
+        );
+        assert_eq!(
+            compute_tax_drag_paise(-500_000, false, TaxCategory::EquityDomestic),
+            0
+        );
+        // Pre-2024-07-23 equity LTCG: 10% * 1.04 = 10.4%
+        assert_eq!(
+            compute_tax_drag_paise_with_slab(
+                10_000_000,
+                true,
+                TaxCategory::EquityDomestic,
+                3_000,
+                "2024-07-22"
+            ),
+            1_040_000
+        );
+        // Post-2024-07-23 equity LTCG: 12.5% * 1.04 = 13.0%
+        assert_eq!(
+            compute_tax_drag_paise_with_slab(
+                10_000_000,
+                true,
+                TaxCategory::EquityDomestic,
+                3_000,
+                "2024-07-23"
+            ),
+            1_300_000
+        );
+        // Pre-2024-07-23 equity STCG: 15% * 1.04 = 15.6%
+        assert_eq!(
+            compute_tax_drag_paise_with_slab(
+                10_000_000,
+                false,
+                TaxCategory::EquityDomestic,
+                3_000,
+                "2024-07-22"
+            ),
+            1_560_000
+        );
+        // Debt Sec 50AA uses marginal slab (20% * 1.04 = 20.8%) regardless of holding period
+        assert_eq!(
+            compute_tax_drag_paise_with_slab(
+                10_000_000,
+                true,
+                TaxCategory::Debt50Aa,
+                2_000,
+                "2026-12-27"
+            ),
+            2_080_000
+        );
+        // Gold/Silver FoF LTCG = 12.5% * 1.04; STCG = configured slab (10% * 1.04)
+        assert_eq!(
+            compute_tax_drag_paise_with_slab(
+                10_000_000,
+                true,
+                TaxCategory::GoldSilverFof,
+                1_000,
+                "2026-12-27"
+            ),
+            1_300_000
+        );
+        assert_eq!(
+            compute_tax_drag_paise_with_slab(
+                10_000_000,
+                false,
+                TaxCategory::GoldSilverFof,
+                1_000,
+                "2026-12-27"
+            ),
+            1_040_000
+        );
+    }
+
+    #[test]
+    fn plan_fresh_inflow_drift_modes_and_fresh_cash_priority() {
+        let mut policy = test_policy();
+        let vals = vec![
+            BucketValuation {
+                bucket_id: "core".to_string(),
+                name: "Equity Core".to_string(),
+                current_value_paise: 66_000_000, // 66% vs 60% target
+            },
+            BucketValuation {
+                bucket_id: "gold".to_string(),
+                name: "Gold/Silver".to_string(),
+                current_value_paise: 17_000_000, // 17% vs 20% target
+            },
+            BucketValuation {
+                bucket_id: "liquid".to_string(),
+                name: "Arbitrage".to_string(),
+                current_value_paise: 17_000_000, // 17% vs 20% target
+            },
+        ];
+
+        // AbsoluteBand (±5% on Core, ±2.5% on Gold/Liquid) -> Core Overweight (66 > 65), Gold/Liquid Underweight (17 < 17.5)
+        policy.triggers.mode = DriftMode::AbsoluteBand;
+        let abs_plan = plan_fresh_inflow(&policy, &vals, 0).unwrap();
+        assert_eq!(abs_plan.rows[0].status, BucketStatus::Overweight);
+        assert_eq!(abs_plan.rows[1].status, BucketStatus::Underweight);
+        assert_eq!(abs_plan.rows[2].status, BucketStatus::Underweight);
+        assert!(abs_plan.rows[0].suggested_sell_paise > 0);
+
+        // Fresh inflow of ₹10L into underweight buckets drops Core to 60% -> NO sell suggested!
+        let cash_plan = plan_fresh_inflow(&policy, &vals, 10_000_000).unwrap();
+        assert_eq!(cash_plan.rows[0].suggested_sell_paise, 0);
+        assert_eq!(cash_plan.rows[1].suggested_buy_paise, 5_000_000);
+        assert_eq!(cash_plan.rows[2].suggested_buy_paise, 5_000_000);
+
+        // RelativeBand 25% on Gold (20% * 0.25 = ±5% -> [15%, 25%]) -> Gold (17%) is Balanced
+        policy.triggers.mode = DriftMode::RelativeBand;
+        policy.triggers.relative_band_bps = 2_500;
+        let rel_plan = plan_fresh_inflow(&policy, &vals, 0).unwrap();
+        assert_eq!(rel_plan.rows[1].status, BucketStatus::Balanced);
+        assert_eq!(rel_plan.rows[0].status, BucketStatus::Balanced); // 60 * 0.25 = ±15% -> [45, 75]
+
+        // Both with tight relative band (10%): Core tighter upper is min(65, 66) = 65% -> 66% Overweight;
+        // Gold tighter lower is max(17.5, 18) = 18% -> 17% Underweight.
+        policy.triggers.mode = DriftMode::Both;
+        policy.triggers.relative_band_bps = 1_000;
+        let both_plan = plan_fresh_inflow(&policy, &vals, 0).unwrap();
+        assert_eq!(both_plan.rows[0].status, BucketStatus::Overweight);
+        assert_eq!(both_plan.rows[1].status, BucketStatus::Underweight);
+    }
+
+    #[test]
+    fn plan_fresh_inflow_zero_corpus_balanced_dust_and_overflow() {
+        let policy = test_policy();
+        // Zero corpus routes proportionally by target_bps
+        let empty = plan_fresh_inflow(&policy, &[], 10_000_000).unwrap();
+        assert_eq!(empty.active_corpus_paise, 0);
+        assert_eq!(empty.rows[0].suggested_buy_paise, 6_000_000);
+        assert_eq!(empty.rows[1].suggested_buy_paise, 2_000_000);
+        assert_eq!(empty.rows[2].suggested_buy_paise, 2_000_000);
+
+        // Dust inflow below min_trade_paise stays unallocated
+        let dust = plan_fresh_inflow(&policy, &[], 50_000).unwrap();
+        assert_eq!(dust.unallocated_cash_paise, 50_000);
+        assert!(dust.rows.iter().all(|r| r.suggested_buy_paise == 0));
+
+        // Legacy bucket passed in valuations is excluded from active_corpus
+        let with_legacy = vec![
+            BucketValuation {
+                bucket_id: "core".to_string(),
+                name: "Equity Core".to_string(),
+                current_value_paise: 60_000_000,
+            },
+            BucketValuation {
+                bucket_id: "gold".to_string(),
+                name: "Gold/Silver".to_string(),
+                current_value_paise: 20_000_000,
+            },
+            BucketValuation {
+                bucket_id: "liquid".to_string(),
+                name: "Arbitrage".to_string(),
+                current_value_paise: 20_000_000,
+            },
+            BucketValuation {
+                bucket_id: "legacy".to_string(),
+                name: "Legacy".to_string(),
+                current_value_paise: 99_000_000,
+            },
+        ];
+        let bal = plan_fresh_inflow(&policy, &with_legacy, 10_000_000).unwrap();
+        assert_eq!(bal.active_corpus_paise, 100_000_000);
+        assert!(bal.verdict.starts_with("Balanced"));
+
+        // Overflow guard rejects i64::MAX + inflow
+        let huge = vec![BucketValuation {
+            bucket_id: "core".to_string(),
+            name: "Equity Core".to_string(),
+            current_value_paise: i64::MAX,
+        }];
+        assert!(plan_fresh_inflow(&policy, &huge, 100_000).is_err());
+    }
+
+    #[test]
+    fn waterfall_allow_taxable_false_dampening_and_urgent_stcg() {
+        let mut policy = test_policy();
+        policy.triggers.taxable_trim_fraction_bps = 5_000; // 50% dampening on taxable trims
+        let mut summary = base_summary(
+            "2026-12-27",
+            vec![
+                OpenTaxLot {
+                    folio_no: "F1".to_string(),
+                    isin: "INF_CORE_1".to_string(),
+                    acquired_date: "2022-01-01".to_string(),
+                    units_micros: 1_000_000,
+                    cost_basis_paise: 10_000_000,
+                    current_value_paise: Some(30_000_000),
+                    unrealized_gain_paise: Some(20_000_000),
+                    holding_days: 1500,
+                    is_ltcg: true,
+                    harvest_eligible: false,
+                },
+                OpenTaxLot {
+                    folio_no: "F2".to_string(),
+                    isin: "INF_CORE_1".to_string(),
+                    acquired_date: "2026-11-01".to_string(),
+                    units_micros: 1_000_000,
+                    cost_basis_paise: 5_000_000,
+                    current_value_paise: Some(6_000_000),
+                    unrealized_gain_paise: Some(1_000_000),
+                    holding_days: 50,
+                    is_ltcg: false,
+                    harvest_eligible: false,
+                },
+            ],
+        );
+        summary.exemption_remaining_paise = 0;
+
+        // allow_taxable = false -> defers everything with ₹0 tax budget reason
+        let zero_tax = build_trim_waterfall(&policy, &summary, 10_000_000, false, false);
+        assert_eq!(zero_tax.satisfied_amount_paise, 0);
+        assert_eq!(zero_tax.deferred_amount_paise, 10_000_000);
+        assert!(zero_tax.deferral_reason.unwrap().contains("tax budget"));
+
+        // Non-urgent taxable trim dampened to 50% (50L out of 100L)
+        let damp = build_trim_waterfall(&policy, &summary, 10_000_000, false, true);
+        assert_eq!(damp.satisfied_amount_paise, 5_000_000);
+        assert_eq!(damp.deferred_amount_paise, 5_000_000);
+        assert!(damp.deferral_reason.unwrap().contains("dampening"));
+
+        // Urgent trim bypasses dampening, exit load, and reaches STCG tier after LTCG exhausted
+        let urg = build_trim_waterfall(&policy, &summary, 33_000_000, true, true);
+        assert_eq!(urg.satisfied_amount_paise, 33_000_000);
+        assert_eq!(urg.deferred_amount_paise, 0);
+        assert!(
+            urg.steps
+                .iter()
+                .any(|s| s.tier == WaterfallTier::StcgUrgent)
+        );
+        assert!(urg.total_tax_drag_paise > 0);
+    }
+
+    #[test]
+    fn waterfall_skips_reconciliation_errors_and_prefers_lower_gain_ratio() {
+        let mut policy = test_policy();
+        policy.triggers.taxable_trim_fraction_bps = 10_000;
+        let mut summary = base_summary(
+            "2026-12-27",
+            vec![
+                // Broken reconciliation lot must never be sold
+                OpenTaxLot {
+                    folio_no: "F_BAD".to_string(),
+                    isin: "INF_CORE_1".to_string(),
+                    acquired_date: "2020-01-01".to_string(),
+                    units_micros: 1_000_000,
+                    cost_basis_paise: 1_000_000,
+                    current_value_paise: Some(10_000_000),
+                    unrealized_gain_paise: Some(9_000_000),
+                    holding_days: 2000,
+                    is_ltcg: true,
+                    harvest_eligible: false,
+                },
+                // High gain ratio (80% gain)
+                OpenTaxLot {
+                    folio_no: "F_HI".to_string(),
+                    isin: "INF_CORE_1".to_string(),
+                    acquired_date: "2021-01-01".to_string(),
+                    units_micros: 1_000_000,
+                    cost_basis_paise: 2_000_000,
+                    current_value_paise: Some(10_000_000),
+                    unrealized_gain_paise: Some(8_000_000),
+                    holding_days: 1800,
+                    is_ltcg: true,
+                    harvest_eligible: false,
+                },
+                // Low gain ratio (20% gain) -> must be picked first in Tier 3
+                OpenTaxLot {
+                    folio_no: "F_LO".to_string(),
+                    isin: "INF_CORE_1".to_string(),
+                    acquired_date: "2022-01-01".to_string(),
+                    units_micros: 1_000_000,
+                    cost_basis_paise: 8_000_000,
+                    current_value_paise: Some(10_000_000),
+                    unrealized_gain_paise: Some(2_000_000),
+                    holding_days: 1500,
+                    is_ltcg: true,
+                    harvest_eligible: false,
+                },
+            ],
+        );
+        summary.exemption_remaining_paise = 0;
+        summary.reconciliation_errors.push(
+            "Sell exceeds holdings for INF_CORE_1 (folio 'F_BAD') on 2026-01-01.".to_string(),
+        );
+
+        let wf = build_trim_waterfall(&policy, &summary, 5_000_000, false, true);
+        assert_eq!(wf.steps.len(), 1);
+        assert_eq!(wf.steps[0].folio_no, "F_LO");
+        assert!(wf.steps.iter().all(|s| s.folio_no != "F_BAD"));
+    }
+
+    #[test]
+    fn route_trim_proceeds_dust_and_zero_corpus_overflow() {
+        let policy = test_policy();
+        let (routes, overflow) = route_trim_proceeds(&policy, &[], 100_000_000, 50_000);
+        assert!(routes.is_empty());
+        assert_eq!(overflow, 50_000);
+
+        let (routes2, overflow2) = route_trim_proceeds(&policy, &[], 0, 5_000_000);
+        assert!(routes2.is_empty());
+        assert_eq!(overflow2, 5_000_000);
     }
 }

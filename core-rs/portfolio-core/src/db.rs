@@ -413,6 +413,216 @@ impl Db {
         Ok(map)
     }
 
+    pub fn export_backup_bytes(&self) -> Result<Vec<u8>, String> {
+        let tmp_name = format!(
+            "portfolio_os_backup_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp_path = std::env::temp_dir().join(tmp_name);
+        let _ = fs::remove_file(&tmp_path);
+        let path_str = tmp_path
+            .to_str()
+            .ok_or_else(|| "Temporary backup path is not valid UTF-8.".to_string())?;
+        {
+            let conn = self.lock_conn().map_err(|e| e.to_string())?;
+            conn.execute("VACUUM INTO ?1", params![path_str])
+                .map_err(|e| format!("Failed to create SQLite backup snapshot: {e}"))?;
+        }
+        let bytes = fs::read(&tmp_path).map_err(|e| format!("Failed to read backup file: {e}"));
+        let _ = fs::remove_file(&tmp_path);
+        bytes
+    }
+
+    /// Validates a SQLite backup image (`integrity_check` + required tables) and
+    /// atomically restores `app_settings`, `import_batches`, `transactions`, and `nav_cache`.
+    /// Returns the number of transactions restored.
+    pub fn restore_from_bytes(&self, bytes: &[u8]) -> Result<usize, String> {
+        const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+        if bytes.len() < 100 || &bytes[..16] != SQLITE_MAGIC {
+            return Err("File is not a valid SQLite 3 database backup.".to_string());
+        }
+
+        let tmp_name = format!(
+            "portfolio_os_restore_{}_{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp_path = std::env::temp_dir().join(tmp_name);
+        fs::write(&tmp_path, bytes).map_err(|e| format!("Failed to stage backup file: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        }
+
+        let restore_result = (|| -> Result<usize, String> {
+            let src =
+                Connection::open_with_flags(&tmp_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(|e| format!("Could not open backup database: {e}"))?;
+
+            let integrity: String = src
+                .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+                .map_err(|e| format!("Backup integrity check failed: {e}"))?;
+            if integrity != "ok" {
+                return Err(format!("Backup database is corrupt: {integrity}"));
+            }
+
+            let src_version: i64 = src
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap_or(0);
+            if src_version > CURRENT_SCHEMA_VERSION {
+                return Err(format!(
+                    "Backup schema version ({src_version}) is newer than supported ({CURRENT_SCHEMA_VERSION})."
+                ));
+            }
+
+            for table in ["app_settings", "transactions", "nav_cache"] {
+                let exists: i64 = src
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                        params![table],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if exists == 0 {
+                    return Err(format!("Backup is missing required table '{table}'."));
+                }
+            }
+
+            let settings: Vec<(String, String, String)> = {
+                let mut stmt = src
+                    .prepare("SELECT key, value_json, updated_at FROM app_settings")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<_>>()
+                    .map_err(|e| e.to_string())?
+            };
+
+            let has_batches: i64 = src
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='import_batches'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            let batches: Vec<(String, String, String)> = if has_batches > 0 {
+                let mut stmt = src
+                    .prepare("SELECT batch_id, source, created_at FROM import_batches")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<_>>()
+                    .map_err(|e| e.to_string())?
+            } else {
+                vec![]
+            };
+
+            type TxBackupRow = (Option<String>, String, String, String, String, i64, i64);
+            let txs: Vec<TxBackupRow> = {
+                let mut stmt = src
+                    .prepare(
+                        "SELECT import_batch_id, folio_no, isin, tx_date, tx_type, units_micros, amount_paise FROM transactions ORDER BY id ASC",
+                    )
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<_>>()
+                    .map_err(|e| e.to_string())?
+            };
+
+            let has_nav_micros: bool = {
+                let mut stmt = src
+                    .prepare("PRAGMA table_info(nav_cache)")
+                    .map_err(|e| e.to_string())?;
+                let names: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| e.to_string())?
+                    .collect::<rusqlite::Result<_>>()
+                    .map_err(|e| e.to_string())?;
+                names.iter().any(|n| n == "nav_micros")
+            };
+            let navs: Vec<(String, i64, String, String)> = if has_nav_micros {
+                let mut stmt = src
+                    .prepare("SELECT isin, nav_micros, nav_date, fetched_at FROM nav_cache")
+                    .map_err(|e| e.to_string())?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .map_err(|e| e.to_string())?;
+                rows.collect::<rusqlite::Result<_>>()
+                    .map_err(|e| e.to_string())?
+            } else {
+                vec![]
+            };
+
+            let mut conn = self.lock_conn().map_err(|e| e.to_string())?;
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM transactions", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM import_batches", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM app_settings", [])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM nav_cache", [])
+                .map_err(|e| e.to_string())?;
+
+            for (k, v, u) in settings {
+                tx.execute(
+                    "INSERT INTO app_settings (key, value_json, updated_at) VALUES (?1, ?2, ?3)",
+                    params![k, v, u],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            for (bid, source, created_at) in batches {
+                tx.execute(
+                    "INSERT INTO import_batches (batch_id, source, created_at) VALUES (?1, ?2, ?3)",
+                    params![bid, source, created_at],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let restored_count = txs.len();
+            for (bid, folio, isin, dt, typ, units, amt) in txs {
+                tx.execute(
+                    "INSERT INTO transactions (import_batch_id, folio_no, isin, tx_date, tx_type, units_micros, amount_paise) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![bid, folio, isin, dt, typ, units, amt],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            for (isin, nav_m, nav_d, fetched) in navs {
+                tx.execute(
+                    "INSERT INTO nav_cache (isin, nav_micros, nav_date, fetched_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![isin, nav_m, nav_d, fetched],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(restored_count)
+        })();
+
+        let _ = fs::remove_file(&tmp_path);
+        restore_result
+    }
+
     #[cfg(test)]
     pub(crate) fn insert_test_tx_batch(
         &self,
@@ -445,6 +655,27 @@ mod tests {
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .unwrap();
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn backup_and_restore_round_trips_and_rejects_invalid_bytes() {
+        let db = Db::open_in_memory().unwrap();
+        db.save_policy(&PolicyConfig::preset_simple_two_fund())
+            .unwrap();
+        db.insert_test_tx_batch("b1", "INF879O01027", 1_000_000)
+            .unwrap();
+        let backup = db.export_backup_bytes().unwrap();
+        assert!(backup.starts_with(b"SQLite format 3\0"));
+
+        let restored = Db::open_in_memory().unwrap();
+        assert!(restored.restore_from_bytes(b"not a sqlite file").is_err());
+        let tx_count = restored.restore_from_bytes(&backup).unwrap();
+        assert_eq!(tx_count, 1);
+        assert_eq!(
+            restored.get_policy().unwrap().unwrap().preset_id.as_deref(),
+            Some("two_fund")
+        );
+        assert_eq!(restored.load_all_transactions().unwrap().len(), 1);
     }
 
     #[test]

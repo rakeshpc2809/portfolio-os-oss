@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Search, ArrowRight, Eye, RefreshCw, PanelLeft } from '@lucide/svelte';
+  import { Search, ArrowRight, Eye, RefreshCw, PanelLeft, Sun, Moon } from '@lucide/svelte';
   import type { WorkspaceTab } from './SidebarRail.svelte';
 
   export interface PaletteScheme {
@@ -11,10 +11,12 @@
     open: boolean;
     schemes: PaletteScheme[];
     zenMode: boolean;
+    theme?: 'dark' | 'light';
     onClose: () => void;
     onNavigate: (tab: WorkspaceTab) => void;
     onSyncNavs: () => void;
     onToggleZen: () => void;
+    onToggleTheme?: () => void;
     onToggleSidebar: () => void;
   }
 
@@ -32,10 +34,12 @@
     open,
     schemes,
     zenMode,
+    theme = 'dark',
     onClose,
     onNavigate,
     onSyncNavs,
     onToggleZen,
+    onToggleTheme,
     onToggleSidebar
   }: Props = $props();
 
@@ -53,6 +57,9 @@
       { id: 'nav-import', group: 'Navigate', label: 'Import CAS / CSV / NAV', shortcut: '5', kind: 'nav', run: () => onNavigate('import') },
       { id: 'act-sync', group: 'Actions', label: 'Sync AMFI NAVs', hint: 'Refresh latest prices', kind: 'action', run: () => onSyncNavs() },
       { id: 'act-zen', group: 'Actions', label: zenMode ? 'Disable Zen Blur' : 'Enable Zen Blur', shortcut: 'Z', kind: 'action', run: () => onToggleZen() },
+      ...(onToggleTheme
+        ? [{ id: 'act-theme', group: 'Actions', label: theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode', kind: 'action' as const, run: () => onToggleTheme() }]
+        : []),
       { id: 'act-rail', group: 'Actions', label: 'Toggle Sidebar Rail', shortcut: '[', kind: 'action', run: () => onToggleSidebar() }
     ];
     for (const s of schemes) {
@@ -158,6 +165,12 @@
                 <RefreshCw size={15} strokeWidth={1.75} />
               {:else if item.id === 'act-zen'}
                 <Eye size={15} strokeWidth={1.75} />
+              {:else if item.id === 'act-theme'}
+                {#if theme === 'dark'}
+                  <Sun size={15} strokeWidth={1.75} />
+                {:else}
+                  <Moon size={15} strokeWidth={1.75} />
+                {/if}
               {:else if item.id === 'act-rail'}
                 <PanelLeft size={15} strokeWidth={1.75} />
               {:else}

@@ -207,6 +207,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/v1/imports/{batch_id}", delete(undo_import_batch))
         .route("/api/v1/transactions", delete(clear_all_transactions))
+        .route("/api/v1/backup/export", get(export_ledger_backup))
+        .route(
+            "/api/v1/backup/restore",
+            post(restore_ledger_backup).layer(DefaultBodyLimit::max(50 * 1024 * 1024)),
+        )
         .route("/api/v1/nav/status", get(get_nav_cache_status))
         .route(
             "/api/v1/nav/ingest",
@@ -380,6 +385,35 @@ async fn clear_all_transactions(
         .clear_all_transactions()
         .map(Json)
         .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))
+}
+
+async fn export_ledger_backup(
+    State(state): State<AppState>,
+) -> Result<Response, (StatusCode, String)> {
+    let bytes = tokio::task::spawn_blocking(move || state.core.export_backup_bytes())
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|msg| (StatusCode::INTERNAL_SERVER_ERROR, msg))?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.sqlite3")
+        .header(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"tax_ledger_backup.db\"",
+        )
+        .body(axum::body::Body::from(bytes))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+async fn restore_ledger_backup(
+    State(state): State<AppState>,
+    body: axum::body::Bytes,
+) -> Result<Json<usize>, (StatusCode, String)> {
+    tokio::task::spawn_blocking(move || state.core.restore_from_bytes(&body))
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))
 }
 
 async fn get_nav_cache_status(

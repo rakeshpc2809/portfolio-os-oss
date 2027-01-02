@@ -5,6 +5,9 @@ import '@fontsource/atkinson-hyperlegible-mono/latin-600.css'
 import './app.css'
 import App from './App.svelte'
 import { isDesktopApp } from './lib/desktop-api'
+import { applyTheme, getInitialTheme } from './lib/state/theme'
+
+applyTheme(getInitialTheme())
 
 const app = mount(App, {
   target: document.getElementById('app')!,

@@ -58,4 +58,19 @@ done
 if [[ "$failed" -ne 0 ]]; then
   exit 1
 fi
-echo "OK: all versions match $expected"
+
+# Verify documentation references stay in sync with the current release version
+major_minor="${expected%.*}"
+if [[ -f SECURITY.md ]] && ! grep -qE "^\|[[:space:]]*${major_minor}\.x" SECURITY.md; then
+  echo "ERROR: SECURITY.md does not list ${major_minor}.x as supported" >&2
+  failed=1
+fi
+if [[ -f README.md ]] && ! grep -qF "Portfolio.OS_${expected}_amd64.deb" README.md; then
+  echo "ERROR: README.md attestation example does not reference Portfolio.OS_${expected}_amd64.deb" >&2
+  failed=1
+fi
+
+if [[ "$failed" -ne 0 ]]; then
+  exit 1
+fi
+echo "OK: all versions and docs match $expected"
